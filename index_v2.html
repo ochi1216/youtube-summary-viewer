@@ -1442,6 +1442,9 @@
     var depth = d ? d.depth : 3, why = d ? d.why : "材料なし(標準)";
     // ⚡ で要約した題名カードは、別の回に聴くときも「全部」で読む(listen_depth.js は旧UIと共用なので変えない)
     if (item._gen && item.type === "youtube") { depth = 1; why = "⚡ で要約した動画"; }
+    // [S15] N の話題の束ね(summary_NT_)の箱のまとめ(URL の無いカード)は、要旨＋結論(まとめの本文)まで。
+    // 主なポイントは「要約していないほかの見出し」の一覧なので読まない。
+    if (String(category || "").toUpperCase() === "NT" && !item.url) { depth = 2; why = "話題のまとめ"; }
     var b = byDepth(depth);
     return { depth: depth, key: b.key, name: b.name, why: why };
   }
@@ -1461,6 +1464,9 @@
     return (item && item.ai && typeof item.ai.s === "number") ? item.ai.s : 0;
   }
 
+  var BUNDLE_FILE_RE = /^summary_NT_/, TITLE_N_FILE_RE = /^summary_N_/;
+  function isBundleFile(filename) { return BUNDLE_FILE_RE.test(filename || ""); }
+
   // 読む順。order: "score"(点数の高い順・★は先頭・サマリーをまたぐ) | "newest"(サマリーごと・新しい順) | "oldest"(古い順)
   // cards: [{filename, iIdx, item, key, category}]。元の配列は変えない。
   function sortCards(cards, order) {
@@ -1468,6 +1474,9 @@
     for (i = 0; i < cards.length; i++) arr.push({ c: cards[i], n: i });
     arr.sort(function (a, b) {
       var x = a.c, y = b.c, d;
+      // [S15] N の話題の束ね(summary_NT_)は、どの順でも先に聴く
+      d = (isBundleFile(y.filename) ? 1 : 0) - (isBundleFile(x.filename) ? 1 : 0);
+      if (d) return d;
       if (order === "score") {
         d = (isStarred(y.item) ? 1 : 0) - (isStarred(x.item) ? 1 : 0);
         if (d) return d;
@@ -1493,7 +1502,7 @@
   }
 
   // 聴く計画。
-  // opts: {order, limitSec, rate, listenDepth, isRead(card)->bool, checkedFiles{filename:bool}, skipKeys{key:true}}
+  // opts: {order, limitSec, rate, listenDepth, isRead(card)->bool, checkedFiles{filename:bool}, skipKeys{key:true}, includeTitleN}
   // 戻り値: {session:[{card, depth, key, name, why, sec}], sec, total, rest}
   //   session = 今回の15分ぶん(最低1件)。total = 対象の未読の件数。rest = 今回に入らなかった件数。
   function plan(cards, opts) {
@@ -1502,11 +1511,18 @@
     var checked = opts.checkedFiles || {};
     var skip = opts.skipKeys || {};
     var pool = [], i;
+    // [S15] N の題名カードを外すのは、束ね(NT)のカードがあるときだけ(束ねが止まっている間に N まで消えないように)
+    var dropTitleN = false;
+    if (opts.includeTitleN !== true) {
+      for (i = 0; i < cards.length; i++) if (cards[i] && isBundleFile(cards[i].filename)) { dropTitleN = true; break; }
+    }
     for (i = 0; i < cards.length; i++) {
       var c = cards[i];
       if (!c || !c.item || c.item.is_error) continue;
       if (checked[c.filename] === false) continue;
       if (skip[c.key]) continue;
+      // [S15] N の題名カードは、話題の束ね(NT)が代わりに聴かせるので既定で外す。opts.includeTitleN で戻す
+      if (dropTitleN && TITLE_N_FILE_RE.test(c.filename || "")) continue;
       if (opts.isRead && opts.isRead(c)) continue;
       pool.push(c);
     }
@@ -2486,6 +2502,7 @@
     genRestore(ctx);
     vgenRestore(ctx);
     reqMark(ctx);
+    bundleMark(ctx);
     ctx.migrated = ymb.migrateOld(ymb.loadReadV2(), ymb.loadOldHistory(), data.ALL_DATA, Date.now());
     ctx.read = ctx.migrated.read;
     ctx.saved = ymb.saveReadV2(ctx.read);
@@ -2577,6 +2594,8 @@
     }
     return W.YMListen.plan(cards, {
       order: ctx.order, listenDepth: W.ListenDepth, rate: ctx.rate, checkedFiles: checked, limitSec: all ? Infinity : undefined,
+      // [S15] N の題名カードは、束ね(NT)があるときは既定で聴かない。設定 ymBetaTitleN=1、または N に絞って聴くときは聴く
+      includeTitleN: lsGet("ymBetaTitleN") === "1" || (ctx.focusType && ctx.focusType.toUpperCase() === "N"),
       isRead: function (c) { return isReadCard(ctx, c); }
     });
   }
@@ -2957,6 +2976,24 @@
     }
   }
 
+  // [S15] N の話題の束ね(summary_NT_)で PC が代表として要約した動画の、N の題名カードに印 _pcDone を付ける。
+  // 印のあるカードには ⚡・🖥 を出さない(同じ動画をもう一度要約して枠を使わないため)。代表のカードは URL のある普通のカード。
+  function bundleMark(ctx) {
+    var done = {}, i, c, vid;
+    for (i = 0; i < ctx.cards.length; i++) {
+      c = ctx.cards[i];
+      if (!c.item || !/^summary_NT_/.test(c.filename || "")) continue;
+      vid = W.YMBeta.videoIdOf(c.item.url);
+      if (vid) done[vid] = true;
+    }
+    for (i = 0; i < ctx.cards.length; i++) {
+      c = ctx.cards[i];
+      if (!c.item || !W.YMBeta.isTitleFile(c.filename)) continue;
+      vid = W.YMBeta.videoIdOf(c.item.url);
+      if (vid && done[vid]) c.item._pcDone = true;
+    }
+  }
+
   // 依頼を記録する。切り替える前に聴いた題名カードの既読(動画idだけのキー)は「t:」のキーへ移す。
   // 移さないと、結果の普通のカード(同じ動画id)が既読で出て、聴く計画に入らない(A1 の残る穴の手当て)。
   function reqRecord(ctx, vid) {
@@ -3005,6 +3042,10 @@
     var out = [], it = card && card.item, key = card && card.key, vid, b = null, sec;
     if (!W.YMListen.isTitleCard(card)) return out;
     vid = W.YMBeta.videoIdOf(it.url);
+    if (it._pcDone && W.YMListen.needsVideoSummary(card)) {   // [S15] 話題の束ねの代表として PC が要約済み
+      out.push(el(doc, "div", "dnote", "PCで要約済み(話題の束ね NT のカードにあります)"));
+      return out;
+    }
     if (genConfig()) {
       sec = durationSec(it.duration);
       if (ctx.genBusy[key]) { b = el(doc, "button", "btn gen vgen", "⏳ 要約中…"); b.disabled = true; }
@@ -3120,6 +3161,12 @@
     }
     for (i = 0; i < ORDERS.length; i++) sh.appendChild(mk(ORDERS[i]));
     sh.appendChild(el(doc, "div", "dnote", "「▶ 聴く」に効きます。聴くサマリーのチェックを外したサマリーは読みません。"));
+    // [S15] N の題名カード: 話題の束ね(NT)があるときは既定で聴かない。ここで戻せる
+    var tn = lsGet("ymBetaTitleN") === "1";
+    var tb = el(doc, "button", "opt" + (tn ? " on" : ""), tn ? "N の題名も聴く(オン)" : "N の題名も聴く(オフ)");
+    tb.appendChild(el(doc, "small", "", "オフ: 話題の束ね(NT)があるときは、N の題名カードを聴く計画に入れません"));
+    tb.addEventListener("click", function () { lsSet("ymBetaTitleN", tn ? "0" : "1"); closeSheet(ctx); renderHome(ctx); });
+    sh.appendChild(tb);
   }
 
   function openAllFiles(ctx) {
