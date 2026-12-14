@@ -2075,6 +2075,62 @@
     return out;
   }
 
+  // [S20] 1つのサマリーを丸ごと未読に戻す。fileCards: そのサマリーのカード [{key, filename, iIdx}]、
+  // byKey: {キー: [すべてのサマリーの同じキーのカード]}。既読は動画ごとなので、同じ動画のほかのサマリーのカードも未読になる(利用者の決定)。
+  // 「t:」のキーは、t: の付かない古い既読(動画idだけ)も既読と見なす(isReadKey)ので、そちらも外す。
+  // 戻り値 {read, removed(外したキー: 元の時刻), pairs(旧UIの既読から外す [ファイル名, 位置]), count(このサマリーで未読になる件数), others(ほかのサマリーで未読になる件数)}
+  function unmarkCards(readV2, fileCards, byKey) {
+    var src = readV2 || {}, out = {}, removed = {}, k, i, j, key, bare, count = 0, others = 0;
+    var inFile = {}, seen = {}, pairs = [];
+    byKey = byKey || {};
+    for (i = 0; i < fileCards.length; i++) inFile[fileCards[i].filename + "_" + fileCards[i].iIdx] = true;
+    function has(x) { return Object.prototype.hasOwnProperty.call(src, x) && !!src[x]; }
+    for (i = 0; i < fileCards.length; i++) {
+      key = fileCards[i].key;
+      if (!key || !isReadKey(src, key)) continue;
+      count++;
+      if (has(key)) removed[key] = src[key];
+      if (key.indexOf("t:") === 0 && has(key.slice(2))) removed[key.slice(2)] = src[key.slice(2)];
+    }
+    for (k in src) if (Object.prototype.hasOwnProperty.call(src, k) && !Object.prototype.hasOwnProperty.call(removed, k)) out[k] = src[k];
+    function addCards(list) {
+      for (j = 0; j < (list || []).length; j++) {
+        var c = list[j], id = c.filename + "_" + c.iIdx;
+        if (seen[id]) continue;
+        seen[id] = true;
+        pairs.push([c.filename, c.iIdx]);
+        if (!inFile[id]) others++;
+      }
+    }
+    for (k in removed) {
+      if (!Object.prototype.hasOwnProperty.call(removed, k)) continue;
+      addCards(byKey[k]);
+      // 動画idだけのキーを外すと、それだけで既読だった題名のカード(t:)も未読になる
+      if (k.indexOf("t:") !== 0) {
+        bare = "t:" + k;
+        if (!has(bare)) addCards(byKey[bare]);
+      }
+    }
+    return { read: out, removed: removed, pairs: pairs, count: count, others: others };
+  }
+
+  // [S20] 取り消し。unmarkCards が外したキーを、元の時刻で戻す(その間に既読にしたものはそのまま)。
+  function restoreKeys(readV2, removed) {
+    var out = {}, k;
+    for (k in (readV2 || {})) if (Object.prototype.hasOwnProperty.call(readV2, k)) out[k] = readV2[k];
+    for (k in (removed || {})) if (Object.prototype.hasOwnProperty.call(removed, k) && !out[k]) out[k] = removed[k];
+    return out;
+  }
+
+  // [S20] 旧UIの既読(readHistory)に今あるものだけを返す(取り消しで、元から無かったものを足さない)。読めないときは []。
+  function oldReadPairs(stateText, pairs) {
+    var o, out = [], i;
+    try { o = JSON.parse(stateText); } catch (e) { return out; }
+    if (!isObj(o) || !isObj(o.readHistory)) return out;
+    for (i = 0; i < pairs.length; i++) if (o.readHistory[pairs[i][0] + "_" + pairs[i][1]]) out.push(pairs[i]);
+    return out;
+  }
+
   // 生成時刻。index.html の本文の「生成: YYYY-MM-DD HH:MM」から。無ければ null。戻り値は ms(端末の時刻として解釈)。
   function parseBuildTime(html) {
     var m = /生成: (\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d)/.exec(html || "");
@@ -2204,6 +2260,9 @@
     removeOldRead: removeOldRead,
     bulkMark: bulkMark,
     unmark: unmark,
+    unmarkCards: unmarkCards,
+    restoreKeys: restoreKeys,
+    oldReadPairs: oldReadPairs,
     parseBuildTime: parseBuildTime,
     agoLabel: agoLabel,
     nextChain: nextChain,
@@ -2287,6 +2346,7 @@
     ".ym .files{background:#fff;border:1px solid #e2e8f0;border-radius:12px;margin:8px 0}",
     ".ym .frow{display:flex;align-items:center;gap:10px;padding:12px;border-bottom:1px solid #edf2f7;font-size:.95rem}",
     ".ym .frow:last-child{border-bottom:0}.ym .frow input{width:22px;height:22px}.ym .frow .h{flex:1}.ym .frow .n{color:#718096;font-size:.85rem}",
+    ".ym .frow .unr{font-size:.8rem;padding:6px 8px;border-radius:8px;border:1px solid #cbd5e0;background:#fff;color:#2d3748;white-space:nowrap}",
     ".ym .meta{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:.9rem;color:#4a5568;margin:2px 0 6px}",
     ".ym .bar{height:6px;background:#e2e8f0;border-radius:3px;margin:0 0 8px;overflow:hidden}.ym .bar i{display:block;height:100%;background:#3b6ab0}",
     ".ym .card{background:#fff;border:2px solid #e2e8f0;border-radius:14px;padding:12px;margin:8px 0;display:flex;flex-direction:column;overflow:hidden;box-sizing:border-box;height:calc(max(20vh,110px) + 236px)}",
@@ -3148,7 +3208,49 @@
     row.appendChild(cb);
     row.appendChild(el(doc, "span", "h", W.YMBeta.fileHeading(s.file)));
     row.appendChild(el(doc, "span", "n", "未読 " + s.unread + " / " + s.total + "件"));
+    // [S20] 既読が1件でもあれば「↺ 未読に戻す」。行は label なので、押してもチェックが切り替わらないように止める
+    if (s.unread < s.total) {
+      var ub = el(doc, "button", "unr", "↺ 未読に戻す");
+      ub.type = "button";
+      ub.addEventListener("click", function (e) { e.preventDefault(); e.stopPropagation(); restoreUnread(ctx, s, rerender); });
+      row.appendChild(ub);
+    }
     return row;
+  }
+
+  // [S20] 1つのサマリーを丸ごと未読に戻す。既読は動画ごとなので、同じ動画のほかのサマリーのカードも未読になる。
+  // 旧UIの既読も外す(残すと、次に開いたときの移行で既読に戻る)。聴くチェックもオンにする(旧UIは全部既読のサマリーのチェックを外すため)。
+  // 8秒間は取り消せる(外した既読・旧UIの既読・チェックを、前の状態へ戻す)。
+  function restoreUnread(ctx, s, rerender) {
+    var ymb = W.YMBeta, fn = s.file.filename, mine = [], i;
+    for (i = 0; i < ctx.cards.length; i++) if (ctx.cards[i].filename === fn) mine.push(ctx.cards[i]);
+    var res = ymb.unmarkCards(ctx.read, mine, ctx.byKey);
+    if (!res.count) { toast(ctx, "このサマリーに既読はありません", false); return; }
+    var msg = "「" + ymb.fileHeading(s.file) + "」の既読 " + res.count + "件を未読に戻します。";
+    if (res.others) msg += "同じ動画が入っているほかのサマリーの " + res.others + "件も未読になります。";
+    if (!W.confirm(msg + "(8秒間は取り消せます)")) return;
+    var oldPairs = ymb.oldReadPairs(lsGet(ymb.OLD_STATE_KEY), res.pairs);
+    var hadOwn = Object.prototype.hasOwnProperty.call(ctx.ownFiles, fn), prevOwn = ctx.ownFiles[fn];
+    ctx.read = res.read; persistRead(ctx);
+    if (oldPairs.length) {
+      var t = ymb.removeOldRead(lsGet(ymb.OLD_STATE_KEY), oldPairs);
+      if (t !== null) lsSet(ymb.OLD_STATE_KEY, t);
+    }
+    ctx.ownFiles[fn] = true;
+    lsSet("ymBetaFiles", JSON.stringify(ctx.ownFiles));
+    rerender();
+    toast(ctx, res.count + "件を未読に戻しました" + (res.others ? "(ほかのサマリー " + res.others + "件も)" : ""), false, {
+      label: "取り消す", ms: 8000,
+      run: function () {
+        ctx.read = ymb.restoreKeys(ctx.read, res.removed); persistRead(ctx);
+        if (oldPairs.length) writeOld(oldPairs);
+        if (hadOwn) ctx.ownFiles[fn] = prevOwn; else delete ctx.ownFiles[fn];
+        lsSet("ymBetaFiles", JSON.stringify(ctx.ownFiles));
+        if (ctx.sheet && ctx.sheet.getAttribute("data-mode") === "files") { openAllFiles(ctx); renderHomeBehind(ctx); }
+        else renderHome(ctx);
+        toast(ctx, "取り消しました", false);
+      }
+    });
   }
 
   function openOrder(ctx) {
