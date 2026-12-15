@@ -2412,6 +2412,9 @@
   var CSS = [
     "body{margin:0;font-family:-apple-system,'Hiragino Sans',sans-serif;background:#f7fafc;color:#1a202c;-webkit-text-size-adjust:100%}",
     ".ym{padding:16px;padding-bottom:calc(24px + env(safe-area-inset-bottom));max-width:640px;margin:0 auto}",
+    // [S21] iPhone の「ダブルタップで拡大」を止める(⏭ などを続けて押すと画面が拡大していた)。指で広げる拡大は残る。
+    // シート(.sheet)は自分でスクロールするので、そこにも付ける
+    "html,body,.ym,.sheet,button,a,input,select,label{touch-action:manipulation}",
     ".ym h1{font-size:1.1rem;margin:0 0 8px}",
     ".ym pre{white-space:pre-wrap;font-size:.9rem;margin:0 0 12px;font-family:inherit}",
     ".ym select{font-size:1rem;padding:8px;border-radius:8px;border:1px solid #cbd5e0;background:#fff}",
