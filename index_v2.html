@@ -818,6 +818,7 @@
  *             cfg.table / cfg.queueKey を渡すと、別の表(👍👎の yt_feedback)にも同じ仕組みで送れる
  *   thumbRating / buildFeedbackRow  再生中のカードへの👍👎。表示している点を1つ上げ下げした点(1〜5)を、1行にして送る(盲検ではない)
  *   createSummaryRequestClient / buildSummaryRequestRow  題名だけのカードの「🖥 PCで要約」の依頼(yt_summary_requests。S13)
+ *   createKeepClient / buildKeepRow  サマリーの「📌 保持」(yt_summary_keeps。T02 S21)。送信待ちがあれば後ろに足して順に送る
  *
  * 古いiOS Safariで構文エラーになる記法(アロー関数・let/const・?.・??・replaceAll・後読み・async/await)は使わない。
  */
@@ -1070,6 +1071,41 @@
     };
   }
 
+  // ---------- 📌 サマリーの保持(yt_summary_keeps): 追加のみ・合言葉つき(👍👎と同じ ytLabelKey)。T02 S21 ----------
+  // 保持する/やめるの順が大事(PC は届いた順で決める)。送信待ちが残っている間は、新しい行を先に送らず、後ろに足して順に送る。
+  var KEEP_TABLE = "yt_summary_keeps";
+  var KEEP_QUEUE_KEY = "ytSummaryKeepQueue";
+  var KEEP_FILE_RE = /^summary_[^\/\\<>"]{1,180}\.html$/;
+
+  /** filename: サマリーのファイル名。keep: true=保持 / false=やめる。meta: {device}。形が合わなければ null。 */
+  function buildKeepRow(filename, keep, meta) {
+    meta = meta || {};
+    if (typeof filename !== "string" || !KEEP_FILE_RE.test(filename) || typeof keep !== "boolean") return null;
+    return { filename: filename, keep: keep, device: meta.device ? String(meta.device).slice(0, 40) : null };
+  }
+
+  function createKeepClient(cfg) {
+    var c = {}, k;
+    for (k in (cfg || {})) c[k] = cfg[k];
+    c.table = KEEP_TABLE; c.queueKey = KEEP_QUEUE_KEY;
+    var base = createClient(c);
+    var getKey = c.getKey || function () { return ""; };
+    /** 戻り値: 'sent' | 'queued' | 'rejected' | 'denied'(合言葉が無い/違う。溜めない)。 */
+    function submit(row) {
+      if (!base.pending()) return base.submit(row);
+      if (!String(getKey() || "")) return Promise.resolve("denied");
+      base.enqueue(row);
+      return base.flush().then(function (left) { return left ? "queued" : "sent"; }, function () { return "queued"; });
+    }
+    /** 送信待ちのファイル名 {filename: 最後に溜めた keep}。 */
+    function queuedFiles() {
+      var o = {}, q = base.queued(), i;
+      for (i = 0; i < q.length; i++) if (q[i] && typeof q[i].filename === "string") o[q[i].filename] = !!q[i].keep;
+      return o;
+    }
+    return { submit: submit, flush: base.flush, pending: base.pending, queuedFiles: queuedFiles };
+  }
+
   // ---------- Supabase REST ----------
   function createClient(cfg) {
     cfg = cfg || {};
@@ -1187,8 +1223,10 @@
       return o;
     }
 
+    function enqueue(row) { var q = readQueue(); q.push(row); writeQueue(q); }
+
     return { countToday: countToday, listLabeled: listLabeled, listRows: listRows, submit: submit, flush: flush, pendingKeys: pendingKeys,
-             pending: function () { return readQueue().length; } };
+             pending: function () { return readQueue().length; }, enqueue: enqueue, queued: function () { return readQueue().slice(); } };
   }
 
   return {
@@ -1199,7 +1237,8 @@
     FEEDBACK_TABLE: FEEDBACK_TABLE, FEEDBACK_QUEUE_KEY: FEEDBACK_QUEUE_KEY,
     createTtsDictClient: createTtsDictClient, TTS_DICT_TABLE: TTS_DICT_TABLE,
     createSummaryRequestClient: createSummaryRequestClient, buildSummaryRequestRow: buildSummaryRequestRow,
-    SUMMARY_REQ_TABLE: SUMMARY_REQ_TABLE, SUMMARY_REQ_QUEUE_KEY: SUMMARY_REQ_QUEUE_KEY
+    SUMMARY_REQ_TABLE: SUMMARY_REQ_TABLE, SUMMARY_REQ_QUEUE_KEY: SUMMARY_REQ_QUEUE_KEY,
+    createKeepClient: createKeepClient, buildKeepRow: buildKeepRow, KEEP_TABLE: KEEP_TABLE, KEEP_QUEUE_KEY: KEEP_QUEUE_KEY
   };
 });
 </script>
@@ -1444,7 +1483,9 @@
     if (item._gen && item.type === "youtube") { depth = 1; why = "⚡ で要約した動画"; }
     // [S15] N の話題の束ね(summary_NT_)の箱のまとめ(URL の無いカード)は、要旨＋結論(まとめの本文)まで。
     // 主なポイントは「要約していないほかの見出し」の一覧なので読まない。
-    if (String(category || "").toUpperCase() === "NT" && !item.url) { depth = 2; why = "話題のまとめ"; }
+    if (String(category || "").toUpperCase() === "NT" && !item.url) { depth = 2; why = isOthersItem(item) ? "ほかの話題" : "話題のまとめ"; }
+    // [S21] 束ねの代表は、要旨＋結論まで(箱ごとに聴きやすい長さにする。主なポイントは全文シートで見られる)
+    else if (String(category || "").toUpperCase() === "NT") { depth = 2; why = "束ねの代表"; }
     var b = byDepth(depth);
     return { depth: depth, key: b.key, name: b.name, why: why };
   }
@@ -1467,6 +1508,55 @@
   var BUNDLE_FILE_RE = /^summary_NT_/, TITLE_N_FILE_RE = /^summary_N_/;
   function isBundleFile(filename) { return BUNDLE_FILE_RE.test(filename || ""); }
 
+  // ---- [S21] 束ねの箱の動画の一覧(PC が箱の最後のカードの主なポイントに書く nt-member) ----
+  var OTHERS_CHANNEL = "話題の束ね(N)・ほかの話題";
+  // 属性の順は決めない(統合が HTML を読み直すと、属性が名前の順に並び替わる)
+  var MEMBER_RE = /<div class="nt-member"([^>]*)>([\s\S]*?)<\/div>/g;
+  function isOthersItem(item) { return !!item && item.channel === OTHERS_CHANNEL; }
+  /** 箱の動画の一覧 [{vid, rep(代表か), text(・題名(チャンネル))}]。一覧の無いカードは []。 */
+  function bundleMembers(item) {
+    var out = [], m, pts = String((item && item.points) || "");
+    if (pts.indexOf("nt-member") < 0) return out;
+    MEMBER_RE.lastIndex = 0;
+    while ((m = MEMBER_RE.exec(pts)) !== null) {
+      var v = /\sdata-vid="([A-Za-z0-9_-]{11})"/.exec(m[1]), r = /\sdata-rep="([01])"/.exec(m[1]);
+      if (v) out.push({ vid: v[1], rep: !!r && r[1] === "1", text: stripHtml(m[2]).replace(/^・/, "") });
+    }
+    return out;
+  }
+  /** 束ねの見取り図。members: 一覧にある動画 {vid: 箱の名前}、withList: 一覧のある束ねの時刻、oldOnly: 一覧の無い(S21 より前の)束ねの時刻、
+   *  first: いちばん古い束ねの時刻(0 = 束ねが無い)。時刻は fileStamp。 */
+  function bundleIndex(cards) {
+    var idx = { members: {}, withList: {}, oldOnly: {}, first: 0 }, seen = {}, i, c, st, ms, j, box;
+    for (i = 0; i < cards.length; i++) {
+      c = cards[i];
+      if (!c || !c.item || !isBundleFile(c.filename)) continue;
+      st = fileStamp(c.filename);
+      if (!idx.first || st < idx.first) idx.first = st;
+      seen[st] = true;
+      ms = bundleMembers(c.item);
+      if (!ms.length) continue;
+      idx.withList[st] = true;
+      box = /【([^】]+)】/.exec(stripHtml(c.item.title));
+      for (j = 0; j < ms.length; j++) idx.members[ms[j].vid] = box ? box[1] : "";
+    }
+    for (st in seen) if (Object.prototype.hasOwnProperty.call(seen, st) && !idx.withList[st]) idx.oldOnly[st] = true;
+    return idx;
+  }
+  function vidOf(url) { var m = /[?&]v=([A-Za-z0-9_-]{11})/.exec(String(url || "")); return m ? m[1] : ""; }
+  /** N の題名カードを、束ねが代わりに聴かせるので外すか。keepTitle(card): ⚡・🖥・「残す」の動画は外さない(1枚ずつ聴く)。
+   *  - 一覧にある動画 → 外す。 - 一覧の無い古い束ねと同じ時刻の N → 全部外す(今までどおり)。
+   *  - 束ねの無い回の N → 最初の束ねより前(束ねを始める前)なら外す(今までどおり)、後なら束ねが失敗した回なので外さない。 */
+  function dropByBundle(card, idx, keepTitle) {
+    if (!idx.first) return false;
+    var st = fileStamp(card.filename), vid = vidOf(card.item && card.item.url);
+    if (keepTitle && keepTitle(card)) return false;
+    if (vid && Object.prototype.hasOwnProperty.call(idx.members, vid)) return true;
+    if (idx.oldOnly[st]) return true;
+    if (idx.withList[st]) return false;         // 一覧のある回に入っていない動画(ふつうは無い)
+    return st < idx.first;
+  }
+
   // 読む順。order: "score"(点数の高い順・★は先頭・サマリーをまたぐ) | "newest"(サマリーごと・新しい順) | "oldest"(古い順)
   // cards: [{filename, iIdx, item, key, category}]。元の配列は変えない。
   function sortCards(cards, order) {
@@ -1477,6 +1567,12 @@
       // [S15] N の話題の束ね(summary_NT_)は、どの順でも先に聴く
       d = (isBundleFile(y.filename) ? 1 : 0) - (isBundleFile(x.filename) ? 1 : 0);
       if (d) return d;
+      // [S21] 束ねの中は、回ごとに書かれた順(箱のまとめ → 代表 → ほかの話題)。点数では並べ替えない
+      if (isBundleFile(x.filename)) {
+        d = fileStamp(y.filename) - fileStamp(x.filename);
+        if (order === "oldest") d = -d;
+        return d || (x.iIdx - y.iIdx) || (a.n - b.n);
+      }
       if (order === "score") {
         d = (isStarred(y.item) ? 1 : 0) - (isStarred(x.item) ? 1 : 0);
         if (d) return d;
@@ -1502,7 +1598,8 @@
   }
 
   // 聴く計画。
-  // opts: {order, limitSec, rate, listenDepth, isRead(card)->bool, checkedFiles{filename:bool}, skipKeys{key:true}, includeTitleN}
+  // opts: {order, limitSec, rate, listenDepth, isRead(card)->bool, checkedFiles{filename:bool}, skipKeys{key:true}, includeTitleN,
+  //        keepTitle(card)->bool([S21] 束ねに入れず1枚ずつ聴く題名カード: ⚡・🖥・「残す」)}
   // 戻り値: {session:[{card, depth, key, name, why, sec}], sec, total, rest}
   //   session = 今回の15分ぶん(最低1件)。total = 対象の未読の件数。rest = 今回に入らなかった件数。
   function plan(cards, opts) {
@@ -1511,18 +1608,16 @@
     var checked = opts.checkedFiles || {};
     var skip = opts.skipKeys || {};
     var pool = [], i;
-    // [S15] N の題名カードを外すのは、束ね(NT)のカードがあるときだけ(束ねが止まっている間に N まで消えないように)
-    var dropTitleN = false;
-    if (opts.includeTitleN !== true) {
-      for (i = 0; i < cards.length; i++) if (cards[i] && isBundleFile(cards[i].filename)) { dropTitleN = true; break; }
-    }
+    // [S21] N の題名カードは、束ね(NT)の箱の一覧にあれば外す(dropByBundle)。「束ねずに題名カードで聴く」(includeTitleN)のときは
+    // 外さず、代わりに束ねの「ほかの話題」のカードを外す(同じ見出しを2回聴かない)
+    var byTitle = opts.includeTitleN === true, bidx = byTitle ? null : bundleIndex(cards);
     for (i = 0; i < cards.length; i++) {
       var c = cards[i];
       if (!c || !c.item || c.item.is_error) continue;
       if (checked[c.filename] === false) continue;
       if (skip[c.key]) continue;
-      // [S15] N の題名カードは、話題の束ね(NT)が代わりに聴かせるので既定で外す。opts.includeTitleN で戻す
-      if (dropTitleN && TITLE_N_FILE_RE.test(c.filename || "")) continue;
+      if (bidx && TITLE_N_FILE_RE.test(c.filename || "") && dropByBundle(c, bidx, opts.keepTitle)) continue;
+      if (byTitle && isBundleFile(c.filename) && isOthersItem(c.item)) continue;
       if (opts.isRead && opts.isRead(c)) continue;
       pool.push(c);
     }
@@ -1664,7 +1759,9 @@
     isTitleCard: isTitleCard, needsVideoSummary: needsVideoSummary, buildVideoPrompt: buildVideoPrompt, isStarred: isStarred,
     DEPTHS: DEPTHS, LIMIT_SEC: LIMIT_SEC, CHARS_PER_SEC: CHARS_PER_SEC,
     byDepth: byDepth, byKey: byKey, stripHtml: stripHtml, plainBlocks: plainBlocks, splitSentences: splitSentences, pointBlocks: pointBlocks, segsOf: segsOf, parts: parts, estimateSec: estimateSec,
-    minutesLabel: minutesLabel, durLabel: durLabel, perDepth: perDepth, autoDepth: autoDepth, sortCards: sortCards, plan: plan, fileStamp: fileStamp
+    minutesLabel: minutesLabel, durLabel: durLabel, perDepth: perDepth, autoDepth: autoDepth, sortCards: sortCards, plan: plan, fileStamp: fileStamp,
+    isBundleFile: isBundleFile, isOthersItem: isOthersItem, bundleMembers: bundleMembers, bundleIndex: bundleIndex, dropByBundle: dropByBundle,
+    OTHERS_CHANNEL: OTHERS_CHANNEL
   };
 });
 </script>
@@ -2347,6 +2444,8 @@
     ".ym .frow{display:flex;align-items:center;gap:10px;padding:12px;border-bottom:1px solid #edf2f7;font-size:.95rem}",
     ".ym .frow:last-child{border-bottom:0}.ym .frow input{width:22px;height:22px}.ym .frow .h{flex:1}.ym .frow .n{color:#718096;font-size:.85rem}",
     ".ym .frow .unr{font-size:.8rem;padding:6px 8px;border-radius:8px;border:1px solid #cbd5e0;background:#fff;color:#2d3748;white-space:nowrap}",
+    ".ym .frow .kp{font-size:.8rem;padding:6px 8px;border-radius:8px;border:1px solid #cbd5e0;background:#fff;color:#2d3748;white-space:nowrap}",
+    ".ym .frow .kp.on{background:#fff4e5;border-color:#dd6b20;color:#9c4221}.ym .frow .kp.wait{border-style:dashed}",
     ".ym .meta{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:.9rem;color:#4a5568;margin:2px 0 6px}",
     ".ym .bar{height:6px;background:#e2e8f0;border-radius:3px;margin:0 0 8px;overflow:hidden}.ym .bar i{display:block;height:100%;background:#3b6ab0}",
     ".ym .card{background:#fff;border:2px solid #e2e8f0;border-radius:14px;padding:12px;margin:8px 0;display:flex;flex-direction:column;overflow:hidden;box-sizing:border-box;height:calc(max(20vh,110px) + 236px)}",
@@ -2398,6 +2497,10 @@
     ".ym .opt.on{border-color:#3b6ab0;background:#ebf4ff}.ym .opt small{display:block;color:#718096;margin-top:4px;font-size:.85rem}",
     ".ym .dinp{display:block;width:100%;box-sizing:border-box;font-size:1rem;padding:10px;margin:8px 0;border:1px solid #cbd5e0;border-radius:8px}",
     ".ym .genrow{margin:10px 0}.ym .gen.err{color:#c53030;border-color:#fc8181;background:#fff5f5}.ym .gen[disabled]{opacity:.7}",
+    ".ym .ntrow{border-bottom:1px solid #edf2f7;padding:10px 2px}.ym .ntrow .nh{display:flex;gap:8px;align-items:flex-start}",
+    ".ym .ntrow .nt{flex:1;font-size:.95rem;line-height:1.5;cursor:pointer}.ym .ntrow .nt small{color:#718096}",
+    ".ym .ntrow .keep{font-size:.8rem;padding:6px 8px;border-radius:8px;border:1px solid #cbd5e0;background:#fff;color:#2d3748;white-space:nowrap}",
+    ".ym .ntrow .keep.on{background:#fff4e5;border-color:#dd6b20;color:#9c4221}.ym .ntrow .nacts{margin-top:8px}.ym .ntrow .nacts .btn{margin:0 8px 6px 0}",
     ".ym .genrow .btn{margin:0 8px 6px 0}.ym .genrow .vgen{border:2px solid #3b6ab0;color:#3b6ab0;font-weight:700}.ym .genrow .vgen.err{color:#c53030;border-color:#fc8181}.ym .genrow .req[disabled]{opacity:.7}",
     ".ym .reflinks{display:flex;flex-wrap:wrap;gap:4px 14px;margin:14px 0 4px;font-size:.85rem}.ym .reflinks a{color:#3182ce;text-decoration:none}",
     ".ym .dnote{font-size:.85rem;color:#718096;margin:4px 0}.ym .dlab{font-size:.8rem;color:#3b6ab0;margin-top:6px}",
@@ -2557,12 +2660,15 @@
       oldChecked: (oldState && oldState.checkedFiles && typeof oldState.checkedFiles === "object") ? oldState.checkedFiles : {},
       player: null, sessionRead: 0, sessionUp: 0, sessionDown: 0, thumbLast: {}, thumbClient: null,
       dictStore: null, dictClient: null, hist: [], lastSource: "", pinKey: lsGet("ymBetaPin") || null, metaKey: "",
-      genBusy: {}, genErr: {}, bulk: null, req: reqLoad(), reqBusy: {}, reqClient: null
+      genBusy: {}, genErr: {}, bulk: null, req: reqLoad(), reqBusy: {}, reqClient: null,
+      keeps: loadMap(KEEP_STORE), keepBusy: {}, keepClient: null, keepQueued: {}, keptFiles: {},
+      ntKeep: loadMap(NTKEEP_STORE), boxReads: [], ntOpen: {}, othersCard: null
     };
     genRestore(ctx);
     vgenRestore(ctx);
     reqMark(ctx);
     bundleMark(ctx);
+    keepInit(ctx);
     ctx.migrated = ymb.migrateOld(ymb.loadReadV2(), ymb.loadOldHistory(), data.ALL_DATA, Date.now());
     ctx.read = ctx.migrated.read;
     ctx.saved = ymb.saveReadV2(ctx.read);
@@ -2597,8 +2703,10 @@
   function isReadCard(ctx, c) { return W.YMBeta.isRead(ctx.read, c.item, c.filename, c.iIdx); }
 
   // 聴くサマリーのチェック: beta で決めたものが先。無ければ旧UIのチェック(外してあるものは外れたまま)。
+  // [S21] 保持中のサマリーは、自分で決めていなければ聴かない(チェックを入れれば聴ける)。
   function isChecked(ctx, filename) {
     if (Object.prototype.hasOwnProperty.call(ctx.ownFiles, filename)) return ctx.ownFiles[filename] !== false;
+    if (keepOf(ctx, filename).kept) return false;
     return ctx.oldChecked[filename] !== false;
   }
   function checkedMap(ctx) {
@@ -2656,14 +2764,17 @@
       order: ctx.order, listenDepth: W.ListenDepth, rate: ctx.rate, checkedFiles: checked, limitSec: all ? Infinity : undefined,
       // [S15] N の題名カードは、束ね(NT)があるときは既定で聴かない。設定 ymBetaTitleN=1、または N に絞って聴くときは聴く
       includeTitleN: lsGet("ymBetaTitleN") === "1" || (ctx.focusType && ctx.focusType.toUpperCase() === "N"),
+      keepTitle: function (c) { return keepTitle(ctx, c); },
       isRead: function (c) { return isReadCard(ctx, c); }
     });
   }
 
-  function unreadCount(ctx, onlyToday) {
-    var n = 0, i, t0 = W.YMBeta.startOfDay(Date.now()), dayOf = {};
+  // [S21] 保持中のサマリーの未読は数えない(keptOnly のときは、保持中の未読だけを数える)。
+  function unreadCount(ctx, onlyToday, keptOnly) {
+    var n = 0, i, t0 = W.YMBeta.startOfDay(Date.now()), dayOf = {}, kept = keptMap(ctx);
     for (i = 0; i < ctx.data.ALL_DATA.length; i++) dayOf[ctx.data.ALL_DATA[i].filename] = W.YMBeta.fileDayStart(ctx.data.ALL_DATA[i]);
     for (i = 0; i < ctx.cards.length; i++) {
+      if (!!kept[ctx.cards[i].filename] !== !!keptOnly) continue;
       if (isReadCard(ctx, ctx.cards[i])) continue;
       if (onlyToday && dayOf[ctx.cards[i].filename] !== t0) continue;
       n++;
@@ -2844,6 +2955,11 @@
   // 画面を更新する。全文シートを開いていてそのカードなら作り直す(スクロール位置は保つ)。聴く画面なら描き直す。聴く画面を離れた後は何もしない。
   function genRefresh(ctx, key) {
     try {
+      if (ctx.othersCard && ctx.sheet && ctx.sheet.getAttribute("data-mode") === "others" && ctx.sheet.className.indexOf("show") >= 0) {
+        var oy = ctx.sheet.scrollTop;
+        openOthers(ctx, ctx.othersCard);
+        ctx.sheet.scrollTop = oy;
+      }
       if (!ctx.player) return;
       var st = ctx.player.state(), sh = ctx.sheet, y;
       if (!st.entry) return;
@@ -2940,6 +3056,11 @@
   var GENV_STORE = "ymBetaGenV", GENV_MAX = 30, GENV_TIMEOUT_MS = 180000;
   var VIDEO_CONFIRM_SEC = 3600, VIDEO_MAX_SEC = 3 * 3600;
   var REQ_STORE = "ymBetaReq", REQ_MAX = 200;
+  // [S21] この端末で押した保持 {ファイル名: {keep, t}}。PC の反映(統合HTMLの kept)を待つ間だけ使う。
+  // 統合は表を最初に読み、生成時刻は最後に付くので、生成の少し前(15分)以降に押したものは、まだ反映していないとみなす。
+  var KEEP_STORE = "ymBetaKeeps", KEEP_MAX = 500, KEEP_MARGIN_MS = 15 * 60 * 1000;
+  // [S21] 束ねの「ほかの話題」で「残す」を押した動画 {動画id: {t}}。箱ごとの既読から外し、題名カードで1枚ずつ聴く。
+  var NTKEEP_STORE = "ymBetaNtKeep", NTKEEP_MAX = 300;
 
   // 動画の長さ(「1:05:44」「13:43」)→ 秒。読めなければ null(ライブ配信など)。
   function durationSec(s) {
@@ -3199,6 +3320,7 @@
 
   function fileRow(ctx, s, rerender) {
     var doc = ctx.doc, row = el(doc, "label", "frow"), cb = el(doc, "input");
+    row.setAttribute("data-file", s.file.filename);
     cb.type = "checkbox"; cb.checked = isChecked(ctx, s.file.filename);
     cb.addEventListener("change", function () {
       ctx.ownFiles[s.file.filename] = cb.checked;
@@ -3215,7 +3337,248 @@
       ub.addEventListener("click", function (e) { e.preventDefault(); e.stopPropagation(); restoreUnread(ctx, s, rerender); });
       row.appendChild(ub);
     }
+    var kb = keepButton(ctx, s.file.filename);
+    if (kb) row.appendChild(kb);
     return row;
+  }
+
+  // ---- [S21] 📌 保持(7日で消えないようにする)。PC は表 yt_summary_keeps を統合の最初に読んで、保持の記録へ取り込む ----
+  // 状態の決め方: 統合HTMLの ALL_DATA の kept(PC が反映済み)が正。ただし、この端末で押したあと PC がまだ反映していない分
+  // (送信待ち、または統合HTMLの生成より少し前以降に押したもの)は、押した状態を見せる。
+  function keepInit(ctx) {
+    var i, f, k, cut;
+    for (i = 0; i < ctx.data.ALL_DATA.length; i++) { f = ctx.data.ALL_DATA[i]; if (f && f.kept === true) ctx.keptFiles[f.filename] = true; }
+    try {
+      if (W.YtLabels && W.YM_LABELS_CONFIG && W.YtLabels.createKeepClient) {
+        ctx.keepClient = makeKeepClient(W.localStorage, function () { return lsGet("ytLabelKey") || ""; });
+        ctx.keepQueued = ctx.keepClient.queuedFiles();
+        ctx.keepClient.flush().then(function () { ctx.keepQueued = ctx.keepClient.queuedFiles(); }, function () { });
+      }
+    } catch (e) { ctx.keepClient = null; }
+    // PC が反映し終えた古い記録は捨てる(送信待ちは残す)
+    if (ctx.builtAt) {
+      cut = ctx.builtAt - KEEP_MARGIN_MS;
+      for (k in ctx.keeps) if (Object.prototype.hasOwnProperty.call(ctx.keeps, k) && !(ctx.keeps[k] && ctx.keeps[k].t > cut) &&
+          !Object.prototype.hasOwnProperty.call(ctx.keepQueued, k)) delete ctx.keeps[k];
+      saveCapped(KEEP_STORE, KEEP_MAX, ctx.keeps);
+    }
+  }
+  function makeKeepClient(storage, getKey) {
+    return W.YtLabels.createKeepClient({ url: W.YM_LABELS_CONFIG.url, anonKey: W.YM_LABELS_CONFIG.anonKey, storage: storage, getKey: getKey });
+  }
+  /** {kept: 保持中か, wait: 'queue'(送信待ち) | 'pc'(送信済み・PC の反映待ち) | ''}。 */
+  function keepOf(ctx, fn) {
+    var loc = ctx.keeps[fn], pc = !!ctx.keptFiles[fn], q = Object.prototype.hasOwnProperty.call(ctx.keepQueued, fn);
+    if (loc && (q || !ctx.builtAt || loc.t > ctx.builtAt - KEEP_MARGIN_MS)) {
+      return { kept: !!loc.keep, wait: q ? "queue" : (!!loc.keep !== pc ? "pc" : "") };
+    }
+    return { kept: pc, wait: "" };
+  }
+  function keptMap(ctx) {
+    var m = {}, i, fn;
+    for (i = 0; i < ctx.data.ALL_DATA.length; i++) { fn = ctx.data.ALL_DATA[i].filename; if (keepOf(ctx, fn).kept) m[fn] = true; }
+    return m;
+  }
+  // 送ったあとの描き直し。押してから閉じたシートは開き直さない。
+  function keepRerender(ctx) {
+    var sh = ctx.sheet;
+    if (sh && sh.className.indexOf("show") >= 0 && sh.getAttribute("data-mode") === "files") {
+      var top = sh.scrollTop;            // 長い一覧の途中で押しても、位置を保つ
+      openAllFiles(ctx); renderHomeBehind(ctx);
+      if (ctx.sheet) ctx.sheet.scrollTop = top;
+    }
+    else if (ctx.root && ctx.root.className === "ym") renderHome(ctx);
+  }
+  function keepButton(ctx, fn) {
+    if (!ctx.keepClient) return null;
+    var st = keepOf(ctx, fn), txt;
+    if (ctx.keepBusy[fn]) txt = "⏳ 送信中";
+    else if (st.wait === "queue") txt = st.kept ? "📌 保持(送信待ち)" : "📌 解除(送信待ち)";
+    else txt = st.kept ? "📌 保持中" : "📌 保持";
+    var b = el(ctx.doc, "button", "kp" + (st.kept ? " on" : "") + (st.wait ? " wait" : ""), txt);
+    b.type = "button";
+    b.setAttribute("data-keep", st.kept ? "1" : "0");
+    if (ctx.keepBusy[fn]) b.disabled = true;
+    // 行は label なので、押してもチェックが切り替わらないように止める
+    b.addEventListener("click", function (e) { e.preventDefault(); e.stopPropagation(); keepToggle(ctx, fn, !st.kept, true); });
+    return b;
+  }
+  // 保持する/やめる。合言葉が無ければ聞く(入れた合言葉は、送れたときだけ保存する)。undoable: やめたときに「取り消す」を出す。
+  function keepToggle(ctx, fn, want, undoable) {
+    function rerender() { keepRerender(ctx); }
+    var key = lsGet("ytLabelKey") || "", fresh = false, row, client;
+    if (!ctx.keepClient || ctx.keepBusy[fn]) return;
+    row = W.YtLabels.buildKeepRow(fn, want, { device: IS_IOS ? "iPhone" : "PC" });
+    if (!row) { toast(ctx, "このサマリーは保持できません(ファイル名の形)", true); return; }
+    if (!key) {
+      key = String(W.prompt("保持するための合言葉を入力してください(👍👎と同じもの)", "") || "").replace(/^\s+|\s+$/g, "");
+      if (!key) return;
+      fresh = true;
+    }
+    // 入れたばかりの合言葉は、端末に溜めない(送れなかったときに、確かめていない合言葉で後から送らない)
+    client = fresh ? makeKeepClient(null, function () { return key; }) : ctx.keepClient;
+    var hadOwn = Object.prototype.hasOwnProperty.call(ctx.ownFiles, fn);
+    ctx.keepBusy[fn] = true;
+    rerender();
+    function done(r) {
+      ctx.keepBusy[fn] = false;
+      if (r === "sent" || (r === "queued" && !fresh)) {
+        if (fresh) lsSet("ytLabelKey", key);
+        ctx.keeps[fn] = { keep: want, t: Date.now() };
+        saveCapped(KEEP_STORE, KEEP_MAX, ctx.keeps);
+        ctx.keepQueued = ctx.keepClient.queuedFiles();
+        rerender();
+        var wait = r === "queued" ? "(未送信。電波が戻ったら送ります)" : "";
+        if (want) toast(ctx, "保持しました。次のPCの統合から、7日を過ぎても消えません" + (hadOwn ? "" : "。聴くチェックは外しました") + wait, false);
+        else toast(ctx, "保持をやめました。7日たつと消えます" + wait, false, undoable ? {
+          label: "取り消す", ms: 8000, run: function () { keepToggle(ctx, fn, true, false); }
+        } : null);
+        return;
+      }
+      rerender();
+      if (r === "denied") toast(ctx, "合言葉が違います", true);
+      else if (r === "rejected") toast(ctx, "送れませんでした(今日の上限100件か、形の誤り)", true);
+      else toast(ctx, "通信できませんでした。電波のよい所で、もう一度押してください", true);
+    }
+    try { client.submit(row).then(done, function () { done("error"); }); } catch (e) { done("error"); }
+  }
+
+  // ---- [S21] 束ねの箱ごとの既読・「ほかの話題」の一覧 ----
+  // 箱に入れず1枚ずつ聴く題名カード: ⚡ で要約中・要約済み、🖥 で依頼済み、「残す」を押した動画。
+  function keepTitle(ctx, card) {
+    var it = card && card.item, vid;
+    if (!it) return false;
+    vid = W.YMBeta.videoIdOf(it.url);
+    return !!(it._gen || ctx.genBusy[card.key] || (vid && (ctx.req[vid] || ctx.ntKeep[vid])));
+  }
+  // 箱の一覧にある動画の、まだ未読の題名カード(N)。外すもの(keepTitle)は入れない。
+  function boxTitleCards(ctx, members) {
+    var want = {}, out = [], i, c, vid;
+    for (i = 0; i < members.length; i++) want[members[i].vid] = true;
+    for (i = 0; i < ctx.cards.length; i++) {
+      c = ctx.cards[i];
+      if (!/^summary_N_/.test(c.filename || "") || !W.YMListen.isTitleCard(c)) continue;
+      vid = W.YMBeta.videoIdOf(c.item.url);
+      if (!want[vid] || keepTitle(ctx, c) || isReadCard(ctx, c)) continue;
+      out.push(c);
+    }
+    return out;
+  }
+  // 箱の最後のカード(一覧つき)を聴き終えたら、箱の題名カードを既読にする。戻り値 {keys, pairs, box} か null。
+  function markBoxRead(ctx, card) {
+    if (!card || !card.item || !W.YMListen.isBundleFile(card.filename)) return null;
+    var members = W.YMListen.bundleMembers(card.item);
+    if (!members.length) return null;
+    var list = boxTitleCards(ctx, members);
+    var box = /【([^】]+)】/.exec(W.YMListen.stripHtml(card.item.title));
+    if (!list.length) return { keys: [], pairs: [], box: box ? box[1] : "" };
+    var res = W.YMBeta.bulkMark(ctx.read, list, Date.now());
+    ctx.read = res.read; persistRead(ctx); writeOld(res.pairs);
+    return { keys: res.keys, pairs: res.pairs, box: box ? box[1] : "" };
+  }
+  function undoBoxRead(ctx, r) {
+    var ymb = W.YMBeta;
+    ctx.read = ymb.unmark(ctx.read, r.keys); persistRead(ctx);
+    var t = ymb.removeOldRead(lsGet(ymb.OLD_STATE_KEY), r.pairs);
+    if (t !== null) lsSet(ymb.OLD_STATE_KEY, t);
+  }
+  function boxReadWithToast(ctx, card) {
+    var r = markBoxRead(ctx, card);
+    if (!r || !r.keys.length) return;
+    ctx.boxReads.push(r);
+    toast(ctx, "【" + r.box + "】の見出し " + r.keys.length + "件を既読にしました", false, {
+      label: "取り消す", ms: 8000,
+      run: function () {
+        var i = ctx.boxReads.indexOf(r);
+        if (i >= 0) ctx.boxReads.splice(i, 1);
+        undoBoxRead(ctx, r);
+        toast(ctx, "取り消しました", false);
+      }
+    });
+  }
+  // 聴く画面の「🗂 ほかの話題 N本」(箱の一覧のあるカードだけ)。
+  function othersButton(ctx, card) {
+    if (!card || !card.item || !W.YMListen.isBundleFile(card.filename)) return null;
+    var ms = W.YMListen.bundleMembers(card.item), n = 0, i;
+    if (!ms.length) return null;
+    for (i = 0; i < ms.length; i++) if (!ms[i].rep) n++;
+    var b = el(ctx.doc, "button", "btn others", n ? "🗂 ほかの話題 " + n + "本" : "🗂 箱の見出し " + ms.length + "本");
+    b.addEventListener("click", function () { openOthers(ctx, card); });
+    return b;
+  }
+  function titleCardOf(ctx, vid) {
+    var i, c;
+    for (i = 0; i < ctx.cards.length; i++) { c = ctx.cards[i]; if (c.key === "t:" + vid && /^summary_N_/.test(c.filename || "")) return c; }
+    return null;
+  }
+  // 「カードを見る」の中身: 要約のある普通のカード(🖥・代表)があればそれ、無ければ題名カード(⚡ の要約が入っていればそれも)。
+  function bestCardOf(ctx, vid) {
+    var same = ctx.byKey[vid] || [], i;
+    for (i = 0; i < same.length; i++) if (!W.YMBeta.isTitleFile(same[i].filename) && same[i].item && !same[i].item.is_error) return same[i];
+    return titleCardOf(ctx, vid);
+  }
+  function ntKeepToggle(ctx, vid) {
+    if (ctx.ntKeep[vid]) delete ctx.ntKeep[vid];
+    else {
+      ctx.ntKeep[vid] = { t: Date.now() };
+      // 箱ごとの既読で既読にした題名カードなら、未読に戻す(1枚ずつ聴くため)
+      var c = titleCardOf(ctx, vid);
+      if (c && isReadCard(ctx, c)) {
+        ctx.read = W.YMBeta.unmark(ctx.read, ["t:" + vid]); persistRead(ctx);
+        var t = W.YMBeta.removeOldRead(lsGet(W.YMBeta.OLD_STATE_KEY), [[c.filename, c.iIdx]]);
+        if (t !== null) lsSet(W.YMBeta.OLD_STATE_KEY, t);
+      }
+    }
+    saveCapped(NTKEEP_STORE, NTKEEP_MAX, ctx.ntKeep);
+  }
+  // 一覧のシート。行を押すと、その下に「カードを見る・⚡・🖥・YouTube」。「残す」は1回で押せる。
+  function openOthers(ctx, card) {
+    var doc = ctx.doc, ms = W.YMListen.bundleMembers(card.item), i;
+    var box = /【([^】]+)】/.exec(W.YMListen.stripHtml(card.item.title));
+    var sh = openSheet(ctx, "others", "🗂 " + (box ? box[1] : "箱") + " の見出し " + ms.length + "本");
+    ctx.othersCard = card;
+    sh.appendChild(el(doc, "div", "dnote", "「残す」を押した見出しは、箱を聴き終えても既読にせず、あとで1枚ずつ聴きます。行を押すと、要約や元の動画へ進めます。"));
+    for (i = 0; i < ms.length; i++) (function (m) {
+      var row = el(doc, "div", "ntrow"), head = el(doc, "div", "nh"), tx = el(doc, "div", "nt", m.text), tc = titleCardOf(ctx, m.vid);
+      row.setAttribute("data-vid", m.vid);
+      if (m.rep) tx.appendChild(el(doc, "small", "", " ・代表(要約済み)"));
+      else if (tc && tc.item._gen) tx.appendChild(el(doc, "small", "", " ・⚡ 要約済み"));
+      else if (ctx.req[m.vid]) tx.appendChild(el(doc, "small", "", " ・🖥 依頼済み"));
+      tx.addEventListener("click", function () { ctx.ntOpen[m.vid] = !ctx.ntOpen[m.vid]; var y = sh.scrollTop; openOthers(ctx, card); ctx.sheet.scrollTop = y; });
+      head.appendChild(tx);
+      if (!m.rep) {
+        var kb = el(doc, "button", "keep" + (ctx.ntKeep[m.vid] ? " on" : ""), ctx.ntKeep[m.vid] ? "残す ✓" : "残す");
+        kb.addEventListener("click", function () { ntKeepToggle(ctx, m.vid); var y = sh.scrollTop; openOthers(ctx, card); ctx.sheet.scrollTop = y; });
+        head.appendChild(kb);
+      }
+      row.appendChild(head);
+      if (ctx.ntOpen[m.vid]) {
+        var acts = el(doc, "div", "nacts"), best = bestCardOf(ctx, m.vid), j, vb;
+        if (best) {
+          var cv = el(doc, "button", "btn", "📄 カードを見る");
+          cv.addEventListener("click", function () { openCardView(ctx, best, card); });
+          acts.appendChild(cv);
+        }
+        if (tc && !m.rep) { vb = videoButtons(ctx, tc, doc, false); for (j = 0; j < vb.length; j++) acts.appendChild(vb[j]); }
+        var yt = el(doc, "a", "btn", "▶ YouTube");
+        yt.href = "https://www.youtube.com/watch?v=" + m.vid; yt.target = "_blank"; yt.rel = "noopener noreferrer";
+        acts.appendChild(yt);
+        row.appendChild(acts);
+      }
+      sh.appendChild(row);
+    })(ms[i]);
+  }
+  // 1枚のカードの中身(題名・チャンネル・要旨・結論・主なポイント)。「← 一覧へ」で戻る。
+  function openCardView(ctx, c, from) {
+    var doc = ctx.doc, it = c.item, sh = openSheet(ctx, "cardview", W.YMListen.stripHtml(it.title)), L = W.YMListen;
+    var back = el(doc, "button", "btn", "← 一覧へ");
+    back.addEventListener("click", function () { openOthers(ctx, from); });
+    sh.appendChild(back);
+    sh.appendChild(el(doc, "div", "dnote", channelName(it) + (it.duration ? "・" + it.duration : "")));
+    if (it.summary) sh.appendChild(el(doc, "div", "sec", L.plainBlocks(it.summary)));
+    if (it.conclusion) { sh.appendChild(el(doc, "h3", "", "結論")); sh.appendChild(el(doc, "div", "sec", L.plainBlocks(it.conclusion))); }
+    if (it.points && L.stripHtml(it.points)) { sh.appendChild(el(doc, "h3", "", "主なポイント")); sh.appendChild(el(doc, "div", "sec", L.plainBlocks(it.points))); }
+    if (!it.summary && !it.conclusion && !L.stripHtml(it.points)) sh.appendChild(el(doc, "div", "dnote", "まだ要約がありません(⚡ か 🖥 で要約できます)"));
   }
 
   // [S20] 1つのサマリーを丸ごと未読に戻す。既読は動画ごとなので、同じ動画のほかのサマリーのカードも未読になる。
@@ -3265,7 +3628,7 @@
     sh.appendChild(el(doc, "div", "dnote", "「▶ 聴く」に効きます。聴くサマリーのチェックを外したサマリーは読みません。"));
     // [S15] N の題名カード: 話題の束ね(NT)があるときは既定で聴かない。ここで戻せる
     var tn = lsGet("ymBetaTitleN") === "1";
-    var tb = el(doc, "button", "opt" + (tn ? " on" : ""), tn ? "N の題名も聴く(オン)" : "N の題名も聴く(オフ)");
+    var tb = el(doc, "button", "opt" + (tn ? " on" : ""), tn ? "N を束ねずに題名カードで聴く(オン)" : "N を束ねずに題名カードで聴く(オフ)");
     tb.appendChild(el(doc, "small", "", "オフ: 話題の束ね(NT)があるときは、N の題名カードを聴く計画に入れません"));
     tb.addEventListener("click", function () { lsSet("ymBetaTitleN", tn ? "0" : "1"); closeSheet(ctx); renderHome(ctx); });
     sh.appendChild(tb);
@@ -3282,9 +3645,11 @@
   // シートを開いたまま、後ろのホームの数字だけ更新する。
   function renderHomeBehind(ctx) { if (ctx.refreshHome) ctx.refreshHome(); }
 
+  // [S21] 保持中(送信待ちも)のサマリーは外す(既読にしない)。
   function markOlderRead(ctx) {
-    var ymb = W.YMBeta, t0 = ymb.startOfDay(Date.now()), list = [], i;
+    var ymb = W.YMBeta, t0 = ymb.startOfDay(Date.now()), list = [], i, kept = keptMap(ctx);
     for (i = 0; i < ctx.cards.length; i++) {
+      if (kept[ctx.cards[i].filename]) continue;
       var f = null, k;
       for (k = 0; k < ctx.data.ALL_DATA.length; k++) if (ctx.data.ALL_DATA[k].filename === ctx.cards[i].filename) { f = ctx.data.ALL_DATA[k]; break; }
       var day = ymb.fileDayStart(f);
@@ -3343,7 +3708,9 @@
     var cnt = {}, q, parts = [], k;
     for (q = 0; q < plan.session.length; q++) cnt[plan.session[q].name] = (cnt[plan.session[q].name] || 0) + 1;
     for (k in cnt) if (Object.prototype.hasOwnProperty.call(cnt, k)) parts.push(k + " " + cnt[k]);
-    var info = "未読 " + unreadCount(ctx, false) + "件(今日の新着 " + unreadCount(ctx, true) + "件)・今回に入らない未読 " + plan.rest + "件\n" +
+    var keptUnread = unreadCount(ctx, false, true);
+    var info = "未読 " + unreadCount(ctx, false) + "件(今日の新着 " + unreadCount(ctx, true) + "件)・今回に入らない未読 " + plan.rest + "件" +
+      (keptUnread ? "\n📌 保持中の未読 " + keptUnread + "件(数に入れず、聴くチェックは既定でオフ)" : "") + "\n" +
       "深さ(自動): " + (parts.join(" / ") || "-") + "\n" + ctx.rate + "倍速の見積もり。15分で区切ります。\n" +
       "流し読み: 未読 " + plan.total + "件を " + skimSecsPref() + "秒ずつ → 約" + skimMinLabel(plan.total * skimSecsPref()) + "(音声なし)";
     if (!ctx.saved) info += "\n※既読を保存できませんでした(ブラウザの保存制限)";
@@ -3781,6 +4148,8 @@
     var gbtn = genButton(ctx, e.card, ctx.doc);
     if (gbtn && gbtn.getAttribute("data-gen") === "redo") gbtn = null;      // 作り直すは全文シートだけ
     var gels = gbtn ? [gbtn] : videoButtons(ctx, e.card, ctx.doc, false), gsig = "", gi;      // 題名だけのカード: ⚡・🖥
+    var obtn = othersButton(ctx, e.card);                     // [S21] 束ねの箱の最後のカード: 🗂 ほかの話題
+    if (obtn) gels = [obtn];
     for (gi = 0; gi < gels.length; gi++) gsig += "|" + gels[gi].textContent + "|" + !!gels[gi].disabled + "|" + gels[gi].className;
     if (gsig) gsig = e.card.key + gsig;
     if (ui.gensig !== gsig) {                       // 内容が変わったときだけ差し替える(読み上げの更新ごとに作り直さない)
@@ -4063,6 +4432,19 @@
     root.appendChild(el(doc, "h1", "", "ここまで聴きました"));
     var plan = makePlan(ctx);
     root.appendChild(el(doc, "pre", "", "この回で既読にしたカード: " + ctx.sessionRead + "件\n👍 " + ctx.sessionUp + "件 / 👎 " + ctx.sessionDown + "件\n残りの未読: " + plan.total + "件"));
+    // [S21] 箱ごとの既読(題名カード)をまとめて取り消す(ロック画面で聴いていると、その場の知らせは見えないため)
+    var bn = 0, bk = 0, bi;
+    for (bi = 0; bi < ctx.boxReads.length; bi++) if (ctx.boxReads[bi].keys.length) { bn++; bk += ctx.boxReads[bi].keys.length; }
+    if (bk) {
+      var ub = el(doc, "button", "btn", "↩ 箱ごと既読 " + bn + "箱・" + bk + "件を取り消す"); ub.id = "ymBoxUndo";
+      ub.addEventListener("click", function () {
+        var all = ctx.boxReads; ctx.boxReads = [];
+        for (var j = 0; j < all.length; j++) undoBoxRead(ctx, all[j]);
+        renderEnd(ctx);
+        toast(ctx, "箱ごとの既読を取り消しました", false);
+      });
+      root.appendChild(ub);
+    }
     if (plan.session.length) {
       var more = el(doc, "button", "big", "▶ 続けて聴く(次の" + plan.session.length + "件・" + W.YMListen.minutesLabel(plan.sec) + ")");
       more.addEventListener("click", function () { startListening(ctx, plan); });
@@ -4166,6 +4548,9 @@
     markRead(ctx, card);
     same = ctx.byKey[card.key] || [card];
     for (i = 0; i < same.length; i++) sk.pairs.push([same[i].filename, same[i].iIdx]);
+    // [S21] 束ねの箱の最後のカード: 箱の題名カードも既読(取り消しの対象に入れる)
+    var br = markBoxRead(ctx, card);
+    if (br) { for (i = 0; i < br.keys.length; i++) sk.keys.push(br.keys[i]); for (i = 0; i < br.pairs.length; i++) sk.pairs.push(br.pairs[i]); }
   }
 
   function skimUndo(ctx, sk) {
@@ -4360,7 +4745,7 @@
   function startListening(ctx, plan) {
     stopCompass(ctx);
     if (ctx.player) ctx.player.destroy();
-    ctx.sessionRead = 0; ctx.sessionUp = 0; ctx.sessionDown = 0; ctx.sessionPlan = plan; ctx.metaKey = ""; ctx.fullKey = "";
+    ctx.sessionRead = 0; ctx.sessionUp = 0; ctx.sessionDown = 0; ctx.sessionPlan = plan; ctx.metaKey = ""; ctx.fullKey = ""; ctx.boxReads = [];
     renderListen(ctx);
     var p = W.YMPlayer.create({
       items: plan.session, listen: W.YMListen, synth: W.speechSynthesis,
@@ -4368,7 +4753,7 @@
       voice: pickVoice, prep: function (t) { return ttsPrep(ctx, t); }, rate: ctx.rate,
       bg: { start: bgStart, stopSoon: function () { bgStopSoon(function () { return ctx.player && ctx.player.state().playing; }); } },
       onChange: function (st) { updateListen(ctx, st); },
-      onCardEnd: function (e) { markRead(ctx, e.card); },
+      onCardEnd: function (e) { markRead(ctx, e.card); boxReadWithToast(ctx, e.card); },
       hold: function (e) { return !!ctx.genBusy[e.card.key]; },          // ポイント生成中は、読み終えても次のカードへ進まずに待つ
       onFinish: function () { announceEnd(ctx); renderEnd(ctx); },
       onError: function (why) { toast(ctx, "読み上げできませんでした(" + why + ")。▶ で再開できます", true); }
