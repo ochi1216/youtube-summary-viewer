@@ -1486,6 +1486,8 @@
     if (String(category || "").toUpperCase() === "NT" && !item.url) { depth = 2; why = isOthersItem(item) ? "ほかの話題" : "話題のまとめ"; }
     // [S21] 束ねの代表は、要旨＋結論まで(箱ごとに聴きやすい長さにする。主なポイントは全文シートで見られる)
     else if (String(category || "").toUpperCase() === "NT") { depth = 2; why = "束ねの代表"; }
+    // [S21] ショートの束ね(summary_ST_)の箱のカードは、要旨＋結論(見出しをまとめた本文)まで。主なポイントは題名の一覧なので読まない
+    if (String(category || "").toUpperCase() === "ST") { depth = 2; why = "ショートの束ね"; }
     var b = byDepth(depth);
     return { depth: depth, key: b.key, name: b.name, why: why };
   }
@@ -1505,14 +1507,17 @@
     return (item && item.ai && typeof item.ai.s === "number") ? item.ai.s : 0;
   }
 
-  var BUNDLE_FILE_RE = /^summary_NT_/, TITLE_N_FILE_RE = /^summary_N_/;
+  // NT = N の束ね、ST = ショートの束ね。どちらも「束ね」として先に聴く
+  var BUNDLE_FILE_RE = /^summary_(NT|ST)_/, ST_FILE_RE = /^summary_ST_/, TITLE_N_FILE_RE = /^summary_N_/, TITLE_SHORT_FILE_RE = /^summary_Short_/;
   function isBundleFile(filename) { return BUNDLE_FILE_RE.test(filename || ""); }
 
   // ---- [S21] 束ねの箱の動画の一覧(PC が箱の最後のカードの主なポイントに書く nt-member) ----
-  var OTHERS_CHANNEL = "話題の束ね(N)・ほかの話題";
+  var OTHERS_CHANNEL = "話題の束ね(N)・ほかの話題", ST_CHANNEL = "話題の束ね(ショート)";
   // 属性の順は決めない(統合が HTML を読み直すと、属性が名前の順に並び替わる)
   var MEMBER_RE = /<div class="nt-member"([^>]*)>([\s\S]*?)<\/div>/g;
-  function isOthersItem(item) { return !!item && item.channel === OTHERS_CHANNEL; }
+  // 見出しをまとめたカード(N の「ほかの話題」と、ショートの箱のカード)
+  function isOthersItem(item) { return !!item && (item.channel === OTHERS_CHANNEL || item.channel === ST_CHANNEL); }
+  function isShortBundleItem(item) { return !!item && item.channel === ST_CHANNEL; }
   /** 箱の動画の一覧 [{vid, rep(代表か), text(・題名(チャンネル))}]。一覧の無いカードは []。 */
   function bundleMembers(item) {
     var out = [], m, pts = String((item && item.points) || "");
@@ -1524,13 +1529,19 @@
     }
     return out;
   }
-  /** 束ねの見取り図。members: 一覧にある動画 {vid: 箱の名前}、withList: 一覧のある束ねの時刻、oldOnly: 一覧の無い(S21 より前の)束ねの時刻、
-   *  first: いちばん古い束ねの時刻(0 = 束ねが無い)。時刻は fileStamp。 */
+  /** 束ねの見取り図。members: NT の一覧にある動画 {vid: 箱の名前}、withList: 一覧のある NT の時刻、oldOnly: 一覧の無い(S21 より前の)NT の時刻、
+   *  first: いちばん古い NT の時刻(0 = NT が無い)。時刻は fileStamp。short: ST の一覧にある動画(N とは別。ST の無い回のショートは外さない)。 */
   function bundleIndex(cards) {
-    var idx = { members: {}, withList: {}, oldOnly: {}, first: 0 }, seen = {}, i, c, st, ms, j, box;
+    var idx = { members: {}, withList: {}, oldOnly: {}, first: 0, short: {} }, seen = {}, i, c, st, ms, j, box;
     for (i = 0; i < cards.length; i++) {
       c = cards[i];
       if (!c || !c.item || !isBundleFile(c.filename)) continue;
+      if (ST_FILE_RE.test(c.filename)) {
+        ms = bundleMembers(c.item);
+        box = /【([^】]+)】/.exec(stripHtml(c.item.title));
+        for (j = 0; j < ms.length; j++) idx.short[ms[j].vid] = box ? box[1] : "";
+        continue;
+      }
       st = fileStamp(c.filename);
       if (!idx.first || st < idx.first) idx.first = st;
       seen[st] = true;
@@ -1548,6 +1559,12 @@
    *  - 一覧にある動画 → 外す。 - 一覧の無い古い束ねと同じ時刻の N → 全部外す(今までどおり)。
    *  - 束ねの無い回の N → 最初の束ねより前(束ねを始める前)なら外す(今までどおり)、後なら束ねが失敗した回なので外さない。 */
   function dropByBundle(card, idx, keepTitle) {
+    // ショートは、ST の一覧にある動画だけ外す(束ねの前から1枚ずつ聴いているので、N の「古い束ね」の扱いはしない)
+    if (TITLE_SHORT_FILE_RE.test(card.filename || "")) {
+      var sv = vidOf(card.item && card.item.url);
+      if (keepTitle && keepTitle(card)) return false;
+      return !!sv && Object.prototype.hasOwnProperty.call(idx.short, sv);
+    }
     if (!idx.first) return false;
     var st = fileStamp(card.filename), vid = vidOf(card.item && card.item.url);
     if (keepTitle && keepTitle(card)) return false;
@@ -1571,6 +1588,7 @@
       if (isBundleFile(x.filename)) {
         d = fileStamp(y.filename) - fileStamp(x.filename);
         if (order === "oldest") d = -d;
+        if (!d && x.filename !== y.filename) d = x.filename < y.filename ? -1 : 1;
         return d || (x.iIdx - y.iIdx) || (a.n - b.n);
       }
       if (order === "score") {
@@ -1616,7 +1634,7 @@
       if (!c || !c.item || c.item.is_error) continue;
       if (checked[c.filename] === false) continue;
       if (skip[c.key]) continue;
-      if (bidx && TITLE_N_FILE_RE.test(c.filename || "") && dropByBundle(c, bidx, opts.keepTitle)) continue;
+      if (bidx && (TITLE_N_FILE_RE.test(c.filename || "") || TITLE_SHORT_FILE_RE.test(c.filename || "")) && dropByBundle(c, bidx, opts.keepTitle)) continue;
       if (byTitle && isBundleFile(c.filename) && isOthersItem(c.item)) continue;
       if (opts.isRead && opts.isRead(c)) continue;
       pool.push(c);
@@ -1760,7 +1778,7 @@
     DEPTHS: DEPTHS, LIMIT_SEC: LIMIT_SEC, CHARS_PER_SEC: CHARS_PER_SEC,
     byDepth: byDepth, byKey: byKey, stripHtml: stripHtml, plainBlocks: plainBlocks, splitSentences: splitSentences, pointBlocks: pointBlocks, segsOf: segsOf, parts: parts, estimateSec: estimateSec,
     minutesLabel: minutesLabel, durLabel: durLabel, perDepth: perDepth, autoDepth: autoDepth, sortCards: sortCards, plan: plan, fileStamp: fileStamp,
-    isBundleFile: isBundleFile, isOthersItem: isOthersItem, bundleMembers: bundleMembers, bundleIndex: bundleIndex, dropByBundle: dropByBundle,
+    isBundleFile: isBundleFile, isOthersItem: isOthersItem, isShortBundleItem: isShortBundleItem, bundleMembers: bundleMembers, bundleIndex: bundleIndex, dropByBundle: dropByBundle,
     OTHERS_CHANNEL: OTHERS_CHANNEL
   };
 });
@@ -3462,7 +3480,7 @@
     for (i = 0; i < members.length; i++) want[members[i].vid] = true;
     for (i = 0; i < ctx.cards.length; i++) {
       c = ctx.cards[i];
-      if (!/^summary_N_/.test(c.filename || "") || !W.YMListen.isTitleCard(c)) continue;
+      if (!/^summary_(N|Short)_/.test(c.filename || "") || !W.YMListen.isTitleCard(c)) continue;
       vid = W.YMBeta.videoIdOf(c.item.url);
       if (!want[vid] || keepTitle(ctx, c) || isReadCard(ctx, c)) continue;
       out.push(c);
@@ -3508,13 +3526,15 @@
     var ms = W.YMListen.bundleMembers(card.item), n = 0, i;
     if (!ms.length) return null;
     for (i = 0; i < ms.length; i++) if (!ms[i].rep) n++;
-    var b = el(ctx.doc, "button", "btn others", n ? "🗂 ほかの話題 " + n + "本" : "🗂 箱の見出し " + ms.length + "本");
+    var label = W.YMListen.isShortBundleItem(card.item) ? "🗂 ショートの見出し " + ms.length + "本"
+      : (n ? "🗂 ほかの話題 " + n + "本" : "🗂 箱の見出し " + ms.length + "本");
+    var b = el(ctx.doc, "button", "btn others", label);
     b.addEventListener("click", function () { openOthers(ctx, card); });
     return b;
   }
   function titleCardOf(ctx, vid) {
     var i, c;
-    for (i = 0; i < ctx.cards.length; i++) { c = ctx.cards[i]; if (c.key === "t:" + vid && /^summary_N_/.test(c.filename || "")) return c; }
+    for (i = 0; i < ctx.cards.length; i++) { c = ctx.cards[i]; if (c.key === "t:" + vid && /^summary_(N|Short)_/.test(c.filename || "")) return c; }
     return null;
   }
   // 「カードを見る」の中身: 要約のある普通のカード(🖥・代表)があればそれ、無ければ題名カード(⚡ の要約が入っていればそれも)。
@@ -3634,8 +3654,8 @@
     sh.appendChild(el(doc, "div", "dnote", "「▶ 聴く」に効きます。聴くサマリーのチェックを外したサマリーは読みません。"));
     // [S15] N の題名カード: 話題の束ね(NT)があるときは既定で聴かない。ここで戻せる
     var tn = lsGet("ymBetaTitleN") === "1";
-    var tb = el(doc, "button", "opt" + (tn ? " on" : ""), tn ? "N を束ねずに題名カードで聴く(オン)" : "N を束ねずに題名カードで聴く(オフ)");
-    tb.appendChild(el(doc, "small", "", "オフ: 話題の束ね(NT)があるときは、N の題名カードを聴く計画に入れません"));
+    var tb = el(doc, "button", "opt" + (tn ? " on" : ""), tn ? "N・ショートを束ねずに題名カードで聴く(オン)" : "N・ショートを束ねずに題名カードで聴く(オフ)");
+    tb.appendChild(el(doc, "small", "", "オフ: 話題の束ね(NT・ST)があるときは、N とショートの題名カードを聴く計画に入れません"));
     tb.addEventListener("click", function () { lsSet("ymBetaTitleN", tn ? "0" : "1"); closeSheet(ctx); renderHome(ctx); });
     sh.appendChild(tb);
   }
