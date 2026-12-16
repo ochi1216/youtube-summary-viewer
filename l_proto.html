@@ -65,7 +65,7 @@
 </style>
 </head>
 <body>
-<header><span><b>L プレーヤー</b> 試作 v0.2(12/16)</span><span><a id="toRes" href="#res">📋 結果</a> <span id="clock"></span></span></header>
+<header><span><b>L プレーヤー</b> 試作 v0.3(12/16)</span><span><a id="toRes" href="#res">📋 結果</a> <span id="clock"></span></span></header>
 <div id="stage">
   <div id="frame"><div id="player"></div></div>
   <div id="now">▶ 一覧の動画をタップするか、右下の「次」で始めます</div>
@@ -130,7 +130,7 @@
     return q;
   }
   var Q = buildQueue(L_ITEMS);
-  var cur = -1, player = null, ready = false, speedIdx = 0;
+  var cur = -1, player = null, ready = false, speedIdx = 0, started = false;
   var done = loadDone();
 
   // ---- 確認の結果 ----
@@ -236,17 +236,37 @@
     player.loadVideoById(it.vid);
     safe(function () { player.setPlaybackRate(SPEEDS[speedIdx]); });
     renderList();
-    if (how === "auto") {
-      clearTimeout(autoCheck);
-      autoCheck = setTimeout(function () {
-        var st = safe(function () { return player.getPlayerState(); }, -9);
-        if (st !== 1 && st !== 3) {
-          setR("C3", "ng", "始まらなかった(状態: " + (STATE_NAME[st] || st) + ")。右下の「▶ 次を再生」が要った");
-          $("nexttap").style.display = "block";
+    // [v0.3] どの読み込みでも、2.5秒たって始まらなければ「消音で再生」を試す(iPhone は消音なら自動再生を許す)。
+    //   12/16 の記録では、次へ送っても「未開始」で止まる動画と、すぐ始まる動画があった(広告の有無とみている)。
+    clearTimeout(autoCheck);
+    autoCheck = setTimeout(function () {
+      var st = safe(function () { return player.getPlayerState(); }, -9);
+      if (st === 1 || st === 3) { stats.ok++; if (how === "auto") setR("C3", "ok", "タップなしで始まった"); renderStats(); return; }
+      stats.ng++;
+      log("始まらない(状態: " + (STATE_NAME[st] || st) + ")。消音で再生を試す");
+      safe(function () { player.mute(); player.playVideo(); });
+      setTimeout(function () {
+        var st2 = safe(function () { return player.getPlayerState(); }, -9);
+        if (st2 === 1 || st2 === 3) {
+          stats.muted++;
+          log("消音なら始まった");
+          showTap("🔊 音を出す");
+        } else {
+          log("消音でも始まらない(状態: " + (STATE_NAME[st2] || st2) + ")");
+          showTap("▶ 再生");
         }
-      }, 5000);
-    }
+        if (how === "auto") setR("C3", "ng", "タップなしでは始まらなかった(消音では" + (st2 === 1 || st2 === 3 ? "始まった" : "始まらない") + ")");
+        renderStats();
+      }, 2000);
+    }, 2500);
   }
+  var stats = { ok: 0, ng: 0, muted: 0 };
+  function renderStats() {
+    R.C3.note = (R.C3.note || "") .replace(/ ／ 通算.*$/, "") + " ／ 通算: すぐ始まった " + stats.ok + "回・始まらない " + stats.ng + "回(うち消音で始まった " + stats.muted + "回)";
+    if (R.C3.v === "wait") R.C3.v = "warn";
+    renderR();
+  }
+  function showTap(label) { $("nexttap").textContent = label; $("nexttap").style.display = "block"; }
   function safe(f, dflt) { try { return f(); } catch (e) { return dflt; } }
   function seek(d) {
     if (!ready || cur < 0) return;
@@ -269,7 +289,7 @@
     var b = $(id);
     b.addEventListener("click", function (e) { e.preventDefault(); f(); });
   }
-  onTap("bNext", function () { log("⏭ 次"); play(cur + 1, "next"); });
+  onTap("bNext", function () { log("⏭ 次"); play(started ? cur + 1 : Math.max(0, cur), "next"); });
   onTap("bPrev", function () { log("⏮ 前"); play(Math.max(0, cur - 1), "prev"); });
   onTap("b30", function () { seek(30); });
   onTap("bBack", function () { seek(-10); });
@@ -280,9 +300,13 @@
     log("速さ " + SPEEDS[speedIdx]);
   });
   onTap("nexttap", function () {
-    log("▶ 次を再生(タップ)");
+    log($("nexttap").textContent + "(タップ)");
     $("nexttap").style.display = "none";
-    play(cur < 0 ? 0 : cur, "tap");          // タップの中で読み込み直す(iPhone は操作の中なら再生を許す)
+    safe(function () { player.unMute(); player.playVideo(); });   // [v0.3] 読み込み直さず、音を戻して再生する
+    setTimeout(function () {
+      var st = safe(function () { return player.getPlayerState(); }, -9);
+      log("  タップのあと: " + (STATE_NAME[st] || st) + (safe(function () { return player.isMuted(); }, false) ? "(消音のまま)" : "(音あり)"));
+    }, 1500);
   });
   onTap("bEnd", function () {
     var dur = safe(function () { return player.getDuration(); }, 0);
@@ -354,14 +378,20 @@
         onReady: function () {
           ready = true;
           log("プレーヤー準備完了");
+          // [v0.3] 最初の1本を準備しておく(何も無いプレーヤーをタップすると エラー 2 が出ていた)
+          cur = 0;
+          safe(function () { player.cueVideoById(Q[0].vid); });
+          $("now").innerHTML = "<span class='ch'>" + esc(Q[0].ch) + "</span>" + esc(Q[0].title) + "(動画か右下の「次」で始めます)";
+          renderList();
           var f = document.querySelector("#frame iframe");
           if (f) log("iframe referrerpolicy=" + (f.getAttribute("referrerpolicy") || "(なし)") + " allow=" + (f.getAttribute("allow") || ""));
         },
         onStateChange: function (e) {
           log("状態: " + (STATE_NAME[e.data] || e.data));
           if (e.data === 1) {
+            started = true;
             if (R.C1.v !== "ok") setR("C1", "ok", "再生できた");
-            if (R.C3.v === "pending") { clearTimeout(autoCheck); setR("C3", "ok", "タップなしで始まった"); }
+            
           }
           if (e.data === 0) {
             if (cur >= 0) markDone(Q[cur].vid);
@@ -396,7 +426,7 @@
   setInterval(function () { $("clock").textContent = now(); }, 1000);
   renderList();
   renderR();
-  log("試作 v0.2 読み込み。UA=" + navigator.userAgent);
+  log("試作 v0.3 読み込み。UA=" + navigator.userAgent);
   var s = document.createElement("script");
   s.src = "https://www.youtube.com/iframe_api";
   s.onerror = function () { log("API を読み込めません"); setR("C1", "ng", "YouTube の API を読み込めません(通信)"); };
