@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>L プレーヤー 試作</title>
+<!--
+  L を見るラッパーの試作(T02 S22、2026-12-16)。設計: youtube-manager/docs/PLAN_l_player_proto_20261216.md
+  1ファイル・依存なし(YouTube IFrame Player API だけ)。古い iOS Safari でも動くよう var/function で書く。
+  確かめること: C1 再生できるか / C2 画面の中で再生 / C3 次が自動で始まるか / C4 広告 / C5 再生済みバー / C6 ボタン / C7 画面を消すと止まるか
+-->
+<style>
+  :root { --bg:#1a1a2e; --panel:#23233d; --line:#34345a; --text:#e8e8f0; --sub:#9a9ab8; --accent:#e94560; --ok:#4caf88; --warn:#e9a645; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; background:var(--bg); color:var(--text); font-family:-apple-system, "Hiragino Sans", "Yu Gothic UI", sans-serif; }
+  body { padding-bottom: 260px; -webkit-text-size-adjust:100%; }
+  header { padding:8px 12px; font-size:13px; color:var(--sub); display:flex; justify-content:space-between; }
+  header b { color:var(--accent); }
+  #stage { position:sticky; top:0; z-index:5; background:#000; }
+  #frame { position:relative; width:100%; padding-top:56.25%; }
+  #frame > div, #frame > iframe { position:absolute; inset:0; width:100%; height:100%; }
+  #now { padding:6px 12px; font-size:13px; background:var(--panel); border-bottom:1px solid var(--line); min-height:2.6em; }
+  #now .ch { color:var(--accent); font-weight:bold; margin-right:6px; }
+  #nexttap { display:none; position:fixed; right:96px; bottom:24px; z-index:30; background:var(--accent); color:#fff; border:0;
+             border-radius:14px; font-size:18px; padding:16px 18px; box-shadow:0 4px 16px rgba(0,0,0,.5); }
+  /* 画面の端のボタン(親指の位置) */
+  .edge { position:fixed; bottom:12px; z-index:20; display:flex; flex-direction:column; gap:10px; }
+  .edge.right { right:10px; } .edge.left { left:10px; }
+  .edge button { width:72px; height:60px; border-radius:16px; border:1px solid var(--line); background:rgba(35,35,61,.92); color:var(--text);
+                 font-size:17px; font-weight:bold; touch-action:manipulation; -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; }
+  .edge button:active, .edge button.held { background:var(--accent); color:#fff; }
+  .edge button.big { height:84px; font-size:20px; background:var(--accent); color:#fff; border-color:var(--accent); }
+  /* 一覧 */
+  #list { padding:4px 0 0; }
+  .grp { border-bottom:1px solid var(--line); }
+  .grp h3 { margin:0; padding:10px 12px 4px; font-size:14px; color:var(--accent); display:flex; justify-content:space-between; align-items:center; }
+  .grp h3 button { background:none; border:1px solid var(--line); color:var(--sub); border-radius:8px; font-size:12px; padding:4px 8px; }
+  .it { padding:8px 12px 8px 20px; font-size:14px; line-height:1.4; display:flex; gap:8px; }
+  .it .mark { width:1.4em; flex:none; color:var(--sub); }
+  .it.cur { background:#2e2e52; } .it.cur .mark { color:var(--accent); }
+  .it.done .t { color:var(--sub); }
+  .it .meta { display:block; font-size:11px; color:var(--sub); }
+  .it a { color:var(--warn); }
+  /* 確認の結果 */
+  #res { margin:16px 12px; padding:10px 12px; background:var(--panel); border:1px solid var(--line); border-radius:12px; font-size:13px; }
+  #res h2 { font-size:15px; margin:0 0 8px; }
+  #res table { width:100%; border-collapse:collapse; }
+  #res td { padding:5px 4px; border-top:1px solid var(--line); vertical-align:top; }
+  #res td.k { width:2.6em; color:var(--sub); }
+  .v-ok { color:var(--ok); } .v-ng { color:var(--accent); } .v-wait { color:var(--sub); } .v-warn { color:var(--warn); }
+  .ask button { margin:4px 6px 0 0; background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:5px 10px; font-size:13px; }
+  .ask button.on { background:var(--accent); border-color:var(--accent); color:#fff; }
+  #res .tools button { margin:8px 6px 0 0; background:var(--bg); color:var(--text); border:1px solid var(--accent); border-radius:8px; padding:7px 10px; font-size:13px; }
+  #log { margin-top:8px; max-height:180px; overflow:auto; font-family:ui-monospace, Menlo, monospace; font-size:11px; color:var(--sub); white-space:pre-wrap; }
+  /* 横持ち: 動画を画面いっぱいにして、ボタンを左右に重ねる */
+  @media (orientation: landscape) and (max-height: 500px) {
+    header, #now { display:none; }
+    #stage { position:relative; height:100vh; }
+    #frame { padding-top:0; height:100vh; }
+    .edge button { opacity:.85; }
+  }
+</style>
+</head>
+<body>
+<header><span><b>L プレーヤー</b> 試作 v0.1(12/16)</span><span id="clock"></span></header>
+<div id="stage">
+  <div id="frame"><div id="player"></div></div>
+  <div id="now">▶ 一覧の動画をタップするか、右下の「次」で始めます</div>
+</div>
+
+<div class="edge left">
+  <button id="bSpeed" type="button">1.0x</button>
+  <button id="bBack" type="button">−10</button>
+  <button id="bPrev" type="button">⏮<br>前</button>
+</div>
+<div class="edge right">
+  <button id="b10" type="button">+10</button>
+  <button id="b30" type="button">+30</button>
+  <button id="bNext" class="big" type="button">⏭<br>次</button>
+</div>
+<button id="nexttap" type="button">▶ 次を再生</button>
+
+<div id="list"></div>
+
+<div id="res">
+  <h2>確認の結果(この欄をスクリーンショットで送ってください)</h2>
+  <table id="rt"></table>
+  <div class="tools">
+    <button id="bEnd" type="button">今の動画を終わり5秒前へ(C3 の確認用)</button>
+    <button id="bCopy" type="button">結果をコピー</button>
+  </div>
+  <div id="log"></div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  // 今の L から選んだ6本(pos = L の中の位置。L ではばらばらに入っている)
+  var L_ITEMS = [
+    { vid: "3wxHtd5j0Cs", ch: "SUSURU TV.", pub: "2026-12-12T09:30", pos: 24, title: "【石川典行×もこう】ヤバい配信者と三人で家系ラーメンを食う。" },
+    { vid: "CR_pFVm3u94", ch: "遊び案内人TONOチャンネル", pub: "2026-12-13T00:00", pos: 40, title: "【これが本物の世界か！】福島県で出会った、あまりにも常識を超えたオーディオシステム！" },
+    { vid: "t2pPXvK0i6k", ch: "SUSURU TV.", pub: "2026-12-13T09:30", pos: 55, title: "【家系】ドンキから販売の吉村家はうまいのか？" },
+    { vid: "folZXjJR_fw", ch: "遊び案内人TONOチャンネル", pub: "2026-12-14T10:00", pos: 81, title: "【そこに演奏者がいる！】究極のオーディオシステムで聴いた、信じられないほど生々しい音の世界！" },
+    { vid: "FdRoUxl8kXk", ch: "SUSURU TV.", pub: "2026-12-14T09:30", pos: 83, title: "【二杯食い】淡麗と濃厚、どっちもハイレベルすぎっ！名店出身の店主さんによる新店がすごい。をすする らぁ麺屋 ひたむき【飯テロ】SUSURU TV.第4028回" },
+    { vid: "960GAfsrq-A", ch: "E-CarLife with 五味やすたか", pub: "2026-12-15T01:00", pos: 94, title: "【雪上試乗】エルグランド でe-4ORCEの実力をチェック!! エクストレイル＆GT-R＆フェアレディZも!! 〈日産 NISSAN〉 E-CarLife with 五味やすたか" }
+  ];
+  var DONE_KEY = "lproto_done_v1";
+  var SPEEDS = [1, 1.5, 2];
+  var STATE_NAME = { "-1": "未開始", "0": "終了", "1": "再生中", "2": "一時停止", "3": "読み込み中", "5": "準備完了" };
+  var ERR_NAME = { 2: "IDの誤り", 5: "HTML5で再生できない", 100: "動画が無い・非公開", 101: "埋め込み禁止", 150: "埋め込み禁止", 153: "参照元(Referer)が無い" };
+
+  // ---- 束ねる: チャンネルが最初に出た順。チャンネルの中は投稿の古い順 ----
+  function buildQueue(items) {
+    var order = [], groups = {}, i, it;
+    items = items.slice().sort(function (a, b) { return a.pos - b.pos; });
+    for (i = 0; i < items.length; i++) {
+      it = items[i];
+      if (!groups[it.ch]) { groups[it.ch] = []; order.push(it.ch); }
+      groups[it.ch].push(it);
+    }
+    var q = [];
+    for (i = 0; i < order.length; i++) {
+      groups[order[i]].sort(function (a, b) { return a.pub < b.pub ? -1 : (a.pub > b.pub ? 1 : 0); });
+      q = q.concat(groups[order[i]]);
+    }
+    return q;
+  }
+  var Q = buildQueue(L_ITEMS);
+  var cur = -1, player = null, ready = false, speedIdx = 0;
+  var done = loadDone();
+
+  // ---- 確認の結果 ----
+  var R = {
+    C1: { label: "再生できるか(エラー153などが出ないか)", v: "wait", note: "まだ再生していません" },
+    C2: { label: "画面の中で再生されたか(全画面に飛ばない)", v: "ask" },
+    C3: { label: "終わったあと、次がタップなしで始まったか", v: "wait", note: "まだ1本も終わっていません" },
+    C4: { label: "広告が出たか", v: "ask" },
+    C5: { label: "YouTube アプリの L で、見た動画に赤いバーが付いたか(あとで)", v: "ask" },
+    C6: { label: "端のボタンは押しやすいか(+10長押し・+30・次・前・速さ)", v: "ask" },
+    C7: { label: "画面を消す・別のアプリへ移ると止まったか", v: "wait", note: "まだ試していません" }
+  };
+  var ASK_OPTS = { C2: ["はい", "全画面になった"], C4: ["出なかった", "出た"], C5: ["付いた", "付かない"], C6: ["押しやすい", "押しにくい"] };
+  var answers = {};
+  var logs = [];
+
+  function now() { var d = new Date(); return pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds()); }
+  function pad(n) { return (n < 10 ? "0" : "") + n; }
+  function log(s) { logs.push(now() + " " + s); if (logs.length > 200) logs.shift(); $("log").textContent = logs.slice().reverse().join("\n"); }
+  function $(id) { return document.getElementById(id); }
+  function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
+
+  function setR(k, v, note) { R[k].v = v; if (note !== undefined) R[k].note = note; renderR(); }
+  function renderR() {
+    var h = "", k, r, cls, txt, j, opts;
+    for (k in R) {
+      r = R[k];
+      if (r.v === "ask") {
+        opts = ASK_OPTS[k] || [];
+        txt = "<span class='ask'>";
+        for (j = 0; j < opts.length; j++) {
+          txt += "<button type='button' data-k='" + k + "' data-a='" + esc(opts[j]) + "'" + (answers[k] === opts[j] ? " class='on'" : "") + ">" + esc(opts[j]) + "</button>";
+        }
+        txt += "</span>";
+      } else {
+        cls = r.v === "ok" ? "v-ok" : (r.v === "ng" ? "v-ng" : (r.v === "warn" ? "v-warn" : "v-wait"));
+        txt = "<span class='" + cls + "'>" + esc(r.note || "") + "</span>";
+      }
+      h += "<tr><td class='k'>" + k + "</td><td>" + esc(r.label) + "<br>" + txt + "</td></tr>";
+    }
+    $("rt").innerHTML = h;
+  }
+  $("rt").addEventListener("click", function (e) {
+    var b = e.target;
+    if (b && b.getAttribute && b.getAttribute("data-k")) {
+      answers[b.getAttribute("data-k")] = b.getAttribute("data-a");
+      log("回答 " + b.getAttribute("data-k") + ": " + b.getAttribute("data-a"));
+      renderR();
+    }
+  });
+
+  // ---- 見た記録(この試作ではブラウザの中だけ) ----
+  function loadDone() { try { return JSON.parse(localStorage.getItem(DONE_KEY) || "{}") || {}; } catch (e) { return {}; } }
+  function markDone(vid) { done[vid] = 1; try { localStorage.setItem(DONE_KEY, JSON.stringify(done)); } catch (e) {} renderList(); }
+
+  // ---- 一覧 ----
+  function renderList() {
+    var h = "", lastCh = null, i, it, cls;
+    for (i = 0; i < Q.length; i++) {
+      it = Q[i];
+      if (it.ch !== lastCh) {
+        if (lastCh !== null) h += "</div>";
+        h += "<div class='grp'><h3><span>📺 " + esc(it.ch) + "</span><button type='button' data-skip='" + i + "'>残りを飛ばす</button></h3>";
+        lastCh = it.ch;
+      }
+      cls = "it" + (i === cur ? " cur" : "") + (done[it.vid] ? " done" : "");
+      h += "<div class='" + cls + "' data-i='" + i + "'><span class='mark'>" + (i === cur ? "▶" : (done[it.vid] ? "✓" : "・")) + "</span>"
+         + "<span class='t'>" + esc(it.title) + "<span class='meta'>投稿 " + esc(it.pub.replace("T", " ")) + " ／ L の位置 " + it.pos
+         + (it.blocked ? " ／ <a href='https://www.youtube.com/watch?v=" + it.vid + "' target='_blank' rel='noopener'>YouTube で開く</a>" : "") + "</span></span></div>";
+    }
+    if (lastCh !== null) h += "</div>";
+    $("list").innerHTML = h;
+  }
+  $("list").addEventListener("click", function (e) {
+    var el = e.target, i;
+    if (el.tagName === "A") return;
+    if (el.getAttribute && el.getAttribute("data-skip") !== null) {
+      i = parseInt(el.getAttribute("data-skip"), 10);
+      var ch = Q[i].ch;
+      while (i < Q.length && Q[i].ch === ch) i++;
+      log("「" + ch + "」の残りを飛ばす");
+      play(i < Q.length ? i : 0, "skip");
+      return;
+    }
+    while (el && el !== this && !(el.getAttribute && el.getAttribute("data-i") !== null)) el = el.parentNode;
+    if (el && el !== this) play(parseInt(el.getAttribute("data-i"), 10), "tap");
+  });
+
+  // ---- 再生 ----
+  var autoCheck = null;
+  function play(i, how) {
+    if (!ready) { log("プレーヤーの準備がまだです"); return; }
+    if (i < 0 || i >= Q.length) { log("一覧の終わりです"); $("now").textContent = "■ 一覧の終わりです"; return; }
+    if (cur >= 0 && cur !== i && how !== "auto") {
+      var t = safe(function () { return player.getCurrentTime(); }, 0);
+      if (t >= 30) markDone(Q[cur].vid);
+    }
+    cur = i;
+    $("nexttap").style.display = "none";
+    var it = Q[i];
+    $("now").innerHTML = "<span class='ch'>" + esc(it.ch) + "</span>" + esc(it.title);
+    log("読み込み(" + how + "): " + it.vid);
+    player.loadVideoById(it.vid);
+    safe(function () { player.setPlaybackRate(SPEEDS[speedIdx]); });
+    renderList();
+    if (how === "auto") {
+      clearTimeout(autoCheck);
+      autoCheck = setTimeout(function () {
+        var st = safe(function () { return player.getPlayerState(); }, -9);
+        if (st !== 1 && st !== 3) {
+          setR("C3", "ng", "始まらなかった(状態: " + (STATE_NAME[st] || st) + ")。右下の「▶ 次を再生」が要った");
+          $("nexttap").style.display = "block";
+        }
+      }, 5000);
+    }
+  }
+  function safe(f, dflt) { try { return f(); } catch (e) { return dflt; } }
+  function seek(d) {
+    if (!ready || cur < 0) return;
+    var t = safe(function () { return player.getCurrentTime(); }, 0);
+    var dur = safe(function () { return player.getDuration(); }, 0);
+    var to = Math.max(0, t + d);
+    if (dur && to > dur - 1) to = dur - 1;
+    player.seekTo(to, true);
+  }
+
+  // ---- ボタン ----
+  function onTap(id, f) {
+    var b = $(id);
+    b.addEventListener("click", function (e) { e.preventDefault(); f(); });
+  }
+  onTap("bNext", function () { log("⏭ 次"); play(cur + 1, "next"); });
+  onTap("bPrev", function () { log("⏮ 前"); play(Math.max(0, cur - 1), "prev"); });
+  onTap("b30", function () { seek(30); });
+  onTap("bBack", function () { seek(-10); });
+  onTap("bSpeed", function () {
+    speedIdx = (speedIdx + 1) % SPEEDS.length;
+    $("bSpeed").textContent = SPEEDS[speedIdx].toFixed(1) + "x";
+    safe(function () { player.setPlaybackRate(SPEEDS[speedIdx]); });
+    log("速さ " + SPEEDS[speedIdx]);
+  });
+  onTap("nexttap", function () {
+    log("▶ 次を再生(タップ)");
+    $("nexttap").style.display = "none";
+    play(cur < 0 ? 0 : cur, "tap");          // タップの中で読み込み直す(iPhone は操作の中なら再生を許す)
+  });
+  onTap("bEnd", function () {
+    var dur = safe(function () { return player.getDuration(); }, 0);
+    if (dur > 6) { player.seekTo(dur - 5, true); log("終わり5秒前へ"); }
+  });
+  onTap("bCopy", function () {
+    var lines = ["L プレーヤー試作の結果 " + new Date().toLocaleString(), navigator.userAgent], k;
+    for (k in R) lines.push(k + " " + R[k].label + ": " + (R[k].v === "ask" ? (answers[k] || "未回答") : (R[k].note || "")));
+    lines.push("--- ログ ---");
+    lines = lines.concat(logs);
+    var text = lines.join("\n");
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { log("結果をコピーしました"); }, function () { log("コピーできませんでした"); });
+    } else { log("この端末ではコピーできません"); }
+  });
+
+  // +10 は押し続けると 0.4 秒ごとに送る
+  (function () {
+    var b = $("b10"), timer = null, startT = null, held = false;
+    function start(e) {
+      e.preventDefault();
+      held = false;
+      b.className = "held";
+      seek(10);
+      clearTimeout(startT); clearInterval(timer);
+      startT = setTimeout(function () { held = true; timer = setInterval(function () { seek(10); }, 400); }, 500);
+    }
+    function stop() {
+      b.className = "";
+      clearTimeout(startT); clearInterval(timer);
+      if (held) log("+10 長押し");
+    }
+    if (window.PointerEvent) {
+      b.addEventListener("pointerdown", start);
+      b.addEventListener("pointerup", stop);
+      b.addEventListener("pointercancel", stop);
+      b.addEventListener("pointerleave", stop);
+    } else {
+      b.addEventListener("touchstart", start);
+      b.addEventListener("touchend", stop);
+      b.addEventListener("mousedown", start);
+      b.addEventListener("mouseup", stop);
+    }
+  })();
+
+  // ---- 画面を消す・別のアプリ(C7) ----
+  var hiddenState = null;
+  document.addEventListener("visibilitychange", function () {
+    var st = safe(function () { return player.getPlayerState(); }, -9);
+    if (document.hidden) {
+      hiddenState = st;
+      log("画面が隠れた(状態: " + (STATE_NAME[st] || st) + ")");
+    } else {
+      log("画面に戻った(状態: " + (STATE_NAME[st] || st) + ")");
+      if (hiddenState === 1) {
+        setR("C7", st === 1 ? "ok" : "warn", st === 1 ? "止まらなかった(再生を続けていた)" : "止まった(戻ると " + (STATE_NAME[st] || st) + ")");
+      }
+      hiddenState = null;
+    }
+  });
+
+  // ---- YouTube IFrame Player API ----
+  window.onYouTubeIframeAPIReady = function () {
+    log("API 読み込み完了。origin=" + location.origin);
+    player = new YT.Player("player", {
+      width: "100%", height: "100%",
+      playerVars: { playsinline: 1, fs: 0, rel: 0, origin: location.origin },
+      events: {
+        onReady: function () {
+          ready = true;
+          log("プレーヤー準備完了");
+          var f = document.querySelector("#frame iframe");
+          if (f) log("iframe referrerpolicy=" + (f.getAttribute("referrerpolicy") || "(なし)") + " allow=" + (f.getAttribute("allow") || ""));
+        },
+        onStateChange: function (e) {
+          log("状態: " + (STATE_NAME[e.data] || e.data));
+          if (e.data === 1) {
+            if (R.C1.v !== "ok") setR("C1", "ok", "再生できた");
+            if (R.C3.v === "pending") { clearTimeout(autoCheck); setR("C3", "ok", "タップなしで始まった"); }
+          }
+          if (e.data === 0) {
+            if (cur >= 0) markDone(Q[cur].vid);
+            if (cur + 1 < Q.length) {
+              setR("C3", "pending", "確認中…(次を読み込みました)");
+              R.C3.v = "pending";
+              play(cur + 1, "auto");
+            } else {
+              $("now").textContent = "■ 一覧の終わりです";
+            }
+          }
+        },
+        onError: function (e) {
+          var name = ERR_NAME[e.data] || "不明";
+          log("エラー " + e.data + "(" + name + ")");
+          if (e.data === 101 || e.data === 150) {
+            if (cur >= 0) { Q[cur].blocked = true; renderList(); }
+            setR("C1", R.C1.v === "ok" ? "ok" : "warn", "埋め込み禁止の動画があった(" + e.data + ")。「YouTube で開く」を出しました");
+            if (cur + 1 < Q.length) play(cur + 1, "next");
+          } else if (R.C1.v === "ok" || R.C1.v === "warn") {
+            // 一度は再生できた。途中のエラーは記録して、右下の「▶ 次を再生」でやり直せるようにする
+            setR("C1", "warn", "再生できたが、途中でエラー " + e.data + "(" + name + ")");
+            $("nexttap").style.display = "block";
+          } else {
+            setR("C1", "ng", "エラー " + e.data + "(" + name + ")");
+          }
+        }
+      }
+    });
+  };
+
+  setInterval(function () { $("clock").textContent = now(); }, 1000);
+  renderList();
+  renderR();
+  log("試作 v0.1 読み込み。UA=" + navigator.userAgent);
+  var s = document.createElement("script");
+  s.src = "https://www.youtube.com/iframe_api";
+  s.onerror = function () { log("API を読み込めません"); setR("C1", "ng", "YouTube の API を読み込めません(通信)"); };
+  document.head.appendChild(s);
+})();
+</script>
+</body>
+</html>
