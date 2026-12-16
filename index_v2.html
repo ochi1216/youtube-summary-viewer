@@ -3491,7 +3491,8 @@
     var r = markBoxRead(ctx, card);
     if (!r || !r.keys.length) return;
     ctx.boxReads.push(r);
-    toast(ctx, "【" + r.box + "】の見出し " + r.keys.length + "件を既読にしました", false, {
+    // [S21] 代表1本だけの箱は、代表のカード(題名に【箱】が無い)に一覧が付く
+    toast(ctx, (r.box ? "【" + r.box + "】の" : "この箱の") + "見出し " + r.keys.length + "件を既読にしました", false, {
       label: "取り消す", ms: 8000,
       run: function () {
         var i = ctx.boxReads.indexOf(r);
