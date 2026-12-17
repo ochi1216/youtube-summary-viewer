@@ -6,10 +6,11 @@
    公開: youtube-summary-viewer/l_btn.js(入れ方のページ l_btn_install.html が読み込んで javascript: の URL にする)。 */
 (function () {
   var ID = 'lbtn-root';
-  var VER = 'v0.1';
+  var VER = 'v0.2';
   var old = document.getElementById(ID);
   if (old) { old.remove(); }
   if (window.__lbtnTimer) { clearInterval(window.__lbtnTimer); window.__lbtnTimer = null; }
+  if (window.__lbtnLayout) { window.removeEventListener('resize', window.__lbtnLayout); window.__lbtnLayout = null; }
 
   var state = window.__lbtnState || { rate: 1.0, log: [], lastV: '', lastAd: false, newAt: 0, startedLogged: true };
   window.__lbtnState = state;
@@ -41,14 +42,22 @@
   root.style.cssText = 'position:fixed;left:0;right:0;top:0;bottom:0;z-index:2147483646;pointer-events:none;' +
     'font-family:-apple-system,sans-serif;';
 
-  function btn(label, w, h, fn) {
+  /* ボタンの大きさは種類(S 小・M 中・L 大)と向きで決める(v0.2: 横持ちは低くして下の端へ寄せる) */
+  var SIZES = {
+    port: { S: [44, 36, 16], M: [72, 56, 18], L: [72, 88, 26], gap: 6, bottom: 90 },
+    land: { S: [34, 30, 14], M: [64, 44, 16], L: [64, 60, 22], gap: 4, bottom: 8 }
+  };
+  var buttons = [];
+  function btn(label, kind, fn) {
     var b = document.createElement('button');
     b.type = 'button';
     b.textContent = label;
-    b.style.cssText = 'pointer-events:auto;display:block;width:' + w + 'px;height:' + h + 'px;margin:6px 0;' +
+    b.__kind = kind;
+    b.style.cssText = 'pointer-events:auto;display:block;padding:0;' +
       'border:2px solid #e94560;border-radius:14px;background:rgba(26,26,46,0.72);color:#fff;' +
-      'font-size:' + (h >= 80 ? 26 : 18) + 'px;font-weight:bold;padding:0;-webkit-tap-highlight-color:transparent;' +
+      'font-weight:bold;-webkit-tap-highlight-color:transparent;' +
       'touch-action:manipulation;-webkit-user-select:none;user-select:none;';
+    buttons.push(b);
     b.addEventListener('click', function (e) {
       e.preventDefault(); e.stopPropagation();
       try { fn(b); } catch (err) { log('⚠️ ' + (err && err.message ? err.message : err)); }
@@ -111,6 +120,16 @@
     }, 8000);
   }
 
+  /* ⏮: 再生リストの中のときだけ、YouTube の「前へ」(previousVideo)を呼ぶ。見た扱いにはしない。 */
+  function prev() {
+    var p = player();
+    if (!/[?&]list=/.test(location.href)) { log('⏮ 再生リストの外なので戻れない'); return; }
+    if (!p || typeof p.previousVideo !== 'function') { log('⚠️ 「前へ」が使えない'); return; }
+    if (isAd()) { log('📺 広告中は戻れない'); return; }
+    p.previousVideo();
+    log('⏮ 前の動画へ(' + vid() + 'から)');
+  }
+
   var RATES = [1.0, 1.5, 2.0];
   function applyRate() {
     var p = player();
@@ -127,35 +146,63 @@
     log('🐇 ' + rateLabel());
   }
 
-  var safeBottom = 'calc(env(safe-area-inset-bottom, 0px) + 90px)';
-
   var right = document.createElement('div');
-  right.style.cssText = 'position:absolute;right:6px;bottom:' + safeBottom + ';pointer-events:none;';
-  right.appendChild(btn('+60', 72, 56, function () { seek(60); }));
-  right.appendChild(btn('+30', 72, 56, function () { seek(30); }));
-  right.appendChild(btn('⏭ 次', 72, 88, next));
+  right.appendChild(btn('+60', 'M', function () { seek(60); }));
+  right.appendChild(btn('+30', 'M', function () { seek(30); }));
+  right.appendChild(btn('⏭ 次', 'L', next));
 
   var left = document.createElement('div');
-  left.style.cssText = 'position:absolute;left:6px;bottom:' + safeBottom + ';pointer-events:none;';
-  left.appendChild(btn('✕', 44, 36, function () {
+  var topRow = document.createElement('div');
+  topRow.style.cssText = 'display:flex;pointer-events:none;';
+  var closeB = btn('✕', 'S', function () {
     if (window.__lbtnTimer) { clearInterval(window.__lbtnTimer); window.__lbtnTimer = null; }
+    window.removeEventListener('resize', layout);
     root.remove();
-  }));
-  left.appendChild(btn('📋', 44, 36, function () {
+  });
+  var copyB = btn('📋', 'S', function () {
     var text = 'L ボタン ' + VER + ' ' + navigator.userAgent + '\n' + state.log.join('\n');
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).then(function () { log('📋 記録をコピーした'); },
         function () { log('⚠️ コピーできなかった'); });
     } else { log('⚠️ コピーできない'); }
-  }));
-  left.appendChild(btn(rateLabel(), 72, 56, cycleRate));
-  left.appendChild(btn('−10', 72, 56, function () { seek(-10); }));
+  });
+  topRow.appendChild(closeB);
+  topRow.appendChild(copyB);
+  left.appendChild(topRow);
+  left.appendChild(btn(rateLabel(), 'M', cycleRate));
+  left.appendChild(btn('−30', 'M', function () { seek(-30); }));
+  left.appendChild(btn('−10', 'M', function () { seek(-10); }));
+  left.appendChild(btn('⏮ 前', 'L', prev));
 
   var status = document.createElement('div');
-  status.style.cssText = 'position:absolute;left:6px;right:84px;bottom:calc(env(safe-area-inset-bottom, 0px) + 60px);' +
-    'pointer-events:none;color:#fff;background:rgba(26,26,46,0.72);border-radius:8px;padding:3px 8px;' +
-    'font-size:12px;line-height:1.4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
   function renderStatus(msg) { status.textContent = msg; }
+
+  /* 向きに合わせて並べ直す(縦: 下から90px上 / 横: 下の端) */
+  function layout() {
+    var land = window.innerWidth > window.innerHeight;
+    var z = land ? SIZES.land : SIZES.port;
+    var sb = 'env(safe-area-inset-bottom, 0px)';
+    var bottom = 'calc(' + sb + ' + ' + z.bottom + 'px)';
+    right.style.cssText = 'position:absolute;right:calc(env(safe-area-inset-right, 0px) + 6px);bottom:' + bottom + ';pointer-events:none;';
+    left.style.cssText = 'position:absolute;left:calc(env(safe-area-inset-left, 0px) + 6px);bottom:' + bottom + ';pointer-events:none;';
+    buttons.forEach(function (b) {
+      var d = z[b.__kind];
+      b.style.width = d[0] + 'px';
+      b.style.height = d[1] + 'px';
+      b.style.fontSize = d[2] + 'px';
+      b.style.margin = z.gap + 'px 0';
+    });
+    closeB.style.marginRight = '6px';
+    var colW = z.L[0] + 12;
+    status.style.cssText = 'position:absolute;pointer-events:none;color:#fff;background:rgba(26,26,46,0.72);' +
+      'border-radius:8px;padding:3px 8px;font-size:12px;line-height:1.4;white-space:nowrap;overflow:hidden;' +
+      'text-overflow:ellipsis;' + (land
+        ? 'left:calc(env(safe-area-inset-left, 0px) + ' + colW + 'px);right:calc(env(safe-area-inset-right, 0px) + ' + colW + 'px);bottom:' + bottom + ';'
+        : 'left:6px;right:' + colW + 'px;bottom:calc(' + sb + ' + 60px);');
+  }
+  layout();
+  window.addEventListener('resize', layout);
+  window.__lbtnLayout = layout;
 
   root.appendChild(right);
   root.appendChild(left);
