@@ -981,6 +981,138 @@
     };
   }
 
+  // ---------- チャンネルの段(T02 S25)。👍1回で+1段、👎1回で−1段(−2〜+2)。表示の点 = AIの点 + 段(1〜5)。
+  //   同じ規則を score_calibration.py も使う(数え方を変えるときは両方直し、同じ例で確かめる)。 ----------
+  var LEVEL_MAX = 2;
+  var LEVEL_LOCAL_KEY = "ytChannelLevelLocal";
+  var LEVEL_LOCAL_CAP = 500;
+
+  /** 本文(要旨・結論・主なポイント)が無い題名だけのカードか。この種類のチャンネル名は、頭にバッジ(NONE か英大文字1字)が付く。 */
+  function isTitleOnly(item) {
+    function t(v) { return String(v || "").replace(/<[^>]*>/g, "").trim(); }
+    return !!item && !t(item.summary) && !t(item.conclusion) && !t(item.points);
+  }
+
+  /** チャンネルの照合キー。末尾の「(登録者数…)」を除く。titleOnly のときは頭のバッジも除く。 */
+  function channelKey(name, titleOnly) {
+    if (typeof name !== "string") return "";
+    var s = name.replace(/\s*[\(（]登録者数[^)）]*[\)）]\s*$/, "").trim();
+    s = s.replace(titleOnly ? /^(NONE|[A-Z])(?=\S)/ : /^NONE(?=\S)/, "").trim();
+    return s.slice(0, 200);
+  }
+
+  function itemChannelKey(item) { return item ? channelKey(item.channel, isTitleOnly(item)) : ""; }
+
+  function clampLevel(n) { return Math.max(-LEVEL_MAX, Math.min(LEVEL_MAX, n)); }
+
+  /** level: いまの段。prev: そのカードの直前の向き('up'|'down'|なし)。dir: 今回の向き。同じ向きの押し直しは数えない。 */
+  function stepLevel(level, prev, dir) {
+    var l = clampLevel(Number(level) || 0);
+    if (dir !== "up" && dir !== "down") return l;
+    if (prev === dir) return l;
+    return clampLevel(l + (dir === "up" ? 1 : -1));
+  }
+
+  /** AIの点(1〜5)に段を足した表示の点(1〜5)。base は段を足す前の小数の点(第1段の補正込み)。 */
+  function shownScore(base, level) {
+    var b = Number(base);
+    if (!(b >= 1 && b <= 5)) return null;
+    return Math.max(1, Math.min(5, Math.floor(b + clampLevel(Number(level) || 0) + 0.5)));
+  }
+
+  /**
+   * 画面の段の置き場。base: PCが計算して埋め込んだ {levels:{ck:段}, dirs:{card_key:向き}}。
+   * 端末で押した分は storage に残し、PCの計算に入るまで足す(PCの記録でそのカードの向きが同じになったら消す)。
+   */
+  function createLevelStore(base, storage) {
+    var levels = {}, dirs = {}, k, i;
+    base = base || {};
+    for (k in (base.levels || {})) levels[k] = clampLevel(Number(base.levels[k]) || 0);
+    for (k in (base.dirs || {})) dirs[k] = base.dirs[k];
+
+    function read() {
+      try { var q = JSON.parse(storage.getItem(LEVEL_LOCAL_KEY) || "[]"); return Array.isArray(q) ? q : []; } catch (e) { return []; }
+    }
+    function write(q) { try { storage.setItem(LEVEL_LOCAL_KEY, JSON.stringify(q.slice(-LEVEL_LOCAL_CAP))); } catch (e) { /* 保存できなくても続ける */ } }
+    function apply(e) {
+      levels[e.c] = stepLevel(levels[e.c], dirs[e.k], e.d);
+      dirs[e.k] = e.d;
+    }
+
+    var log = read(), keep = [];
+    var last = {};                                              // カードごとの最後の端末の向き
+    for (i = 0; i < log.length; i++) if (log[i] && log[i].k) last[log[i].k] = log[i].d;
+    for (i = 0; i < log.length; i++) {
+      var e = log[i];
+      if (!e || !e.k || !e.c || (e.d !== "up" && e.d !== "down")) continue;
+      if (dirs[e.k] === last[e.k]) continue;                    // PCの記録が追い付いたカードは、足さずに消す
+      keep.push(e);
+    }
+    for (i = 0; i < keep.length; i++) apply(keep[i]);
+    write(keep);
+
+    return {
+      level: function (ck) { return levels[ck] || 0; },
+      /** 押した結果を足す。戻り値: {before, after}。 */
+      press: function (ck, cardKey_, dir) {
+        var before = levels[ck] || 0;
+        var e = { k: cardKey_, c: ck, d: dir };
+        apply(e);
+        var q = read(); q.push(e); write(q);
+        return { before: before, after: levels[ck] || 0 };
+      }
+    };
+  }
+
+  function levelText(n) { return (n > 0 ? "+" : "") + n + "段"; }
+
+  /** 👍👎を押したあとの知らせ。step: {before, after}(段)。from/to: 押したカードの点。 */
+  function levelMessage(word, step, from, to) {
+    if (step.before === step.after) return word + "を記録: このチャンネルは" + levelText(step.after) + "のまま(上下" + LEVEL_MAX + "段まで)";
+    return word + "を記録: このチャンネル " + levelText(step.before) + " → " + levelText(step.after) + (from !== to ? "(このカード " + from + " → " + to + ")" : "");
+  }
+
+  /** item の表示の点。PCの補正・段を足した点(cs)があればそれ、無ければ AIの点(s)。点が無ければ null。 */
+  function pointOf(item) {
+    var ai = item && item.ai;
+    if (!ai || typeof ai.s !== "number") return null;
+    return typeof ai.cs === "number" ? ai.cs : ai.s;
+  }
+
+  /**
+   * allData の各カードの ai(cs / c / lv / fold)を、段の置き場の今の段に合わせて書き直す。
+   * PC が段を付けたカード(ai.ck がある)だけが対象。AIの点 ai.s は変えない。戻り値: 点が変わったカードの数。
+   */
+  function applyLevels(allData, store) {
+    var n = 0, i, j, items, ai, lv, base, c, cs;
+    if (!store) return 0;
+    for (i = 0; i < (allData || []).length; i++) {
+      items = (allData[i] && allData[i].items) || [];
+      for (j = 0; j < items.length; j++) {
+        ai = items[j] && items[j].ai;
+        if (!ai || typeof ai.ck !== "string" || !ai.ck || typeof ai.s !== "number") continue;
+        lv = store.level(ai.ck);
+        if (lv === (ai.lv || 0)) continue;
+        base = typeof ai.cb0 === "number" ? ai.cb0 : ai.s;
+        c = Math.max(1, Math.min(5, base + lv));
+        cs = Math.floor(c + 0.5);
+        if (cs !== pointOf(items[j])) n++;
+        ai.lv = lv; ai.c = Math.round(c * 100) / 100; ai.cs = cs;
+        ai.fold = base === ai.s ? cs <= 2 : c <= 3;
+      }
+    }
+    return n;
+  }
+
+  /** DASHBOARD_DATA.levels(PCが埋め込む {levels, dirs})があるときだけ段の置き場を作り、端末の分を足して返す。無ければ null。 */
+  function initLevels(dashboard, allData, storage) {
+    var base = dashboard && dashboard.levels;
+    if (!base || !storage) return null;
+    var store = createLevelStore(base, storage);
+    applyLevels(allData, store);
+    return store;
+  }
+
   // ---------- 再生中のカードへの 👍👎(盲検ではない。表示している点を1つ上げ下げした点として記録する) ----------
   var FEEDBACK_TABLE = "yt_feedback";
   var FEEDBACK_QUEUE_KEY = "ytFeedbackQueue";
@@ -1011,7 +1143,7 @@
     var rating = thumbRating(shown, dir);
     if (rating === null) return null;
     var raw = ai.s;
-    var ch = typeof item.channel === "string" ? item.channel.replace(/\s*[\(（]登録者数[^)）]*[\)）]\s*$/, "").trim() : null;
+    var ch = typeof item.channel === "string" ? itemChannelKey(item) : null;
     return {
       card_key: key, channel: ch ? ch.slice(0, 200) : null,
       category: meta.category ? String(meta.category).slice(0, 20) : null,
@@ -1234,6 +1366,9 @@
     videoId: videoId, cardKey: cardKey, jstDay: jstDay, dailyState: dailyState,
     pickBatch: pickBatch, buildRow: buildRow, createClient: createClient,
     thumbRating: thumbRating, buildFeedbackRow: buildFeedbackRow, createFeedbackClient: createFeedbackClient,
+    LEVEL_MAX: LEVEL_MAX, LEVEL_LOCAL_KEY: LEVEL_LOCAL_KEY, isTitleOnly: isTitleOnly, channelKey: channelKey,
+    itemChannelKey: itemChannelKey, stepLevel: stepLevel, shownScore: shownScore,
+    createLevelStore: createLevelStore, levelMessage: levelMessage, pointOf: pointOf, applyLevels: applyLevels, initLevels: initLevels,
     FEEDBACK_TABLE: FEEDBACK_TABLE, FEEDBACK_QUEUE_KEY: FEEDBACK_QUEUE_KEY,
     createTtsDictClient: createTtsDictClient, TTS_DICT_TABLE: TTS_DICT_TABLE,
     createSummaryRequestClient: createSummaryRequestClient, buildSummaryRequestRow: buildSummaryRequestRow,
@@ -1473,7 +1608,7 @@
     try {
       d = listenDepth.decide({
         category: category || "", type: item.type, duration: item.duration,
-        aiScore: (item.ai && typeof item.ai.s === "number") ? item.ai.s : null,
+        aiScore: (item.ai && typeof item.ai.s === "number") ? scoreOf(item) : null,
         rssJudge: (typeof item.rss_judge === "number") ? item.rss_judge : null,
         starred: isStarred(item)
       });
@@ -1503,8 +1638,11 @@
     return m ? Number(m[1] + m[2]) : 0;
   }
 
+  // 表示の点: PCの補正・チャンネルの段を足した点(cs)があればそれ、無ければ AIの点(s)。点が無ければ0。
   function scoreOf(item) {
-    return (item && item.ai && typeof item.ai.s === "number") ? item.ai.s : 0;
+    var a = item && item.ai;
+    if (!a || typeof a.s !== "number") return 0;
+    return typeof a.cs === "number" ? a.cs : a.s;
   }
 
   // NT = N の束ね、ST = ショートの束ね。どちらも「束ね」として先に聴く
@@ -2617,6 +2755,13 @@
   function lsSet(k, v) { try { W.localStorage.setItem(k, v); return true; } catch (e) { return false; } }
   function isStarred(item) { return !!item && (item.is_favorite === true || item.category === "Followed Note"); }
 
+  // 表示の点: PCの補正・段を足した点(cs)があればそれ、無ければ AIの点(s)。点が無ければ null。
+  function pointOf(item) {
+    var a = item && item.ai;
+    if (!a || typeof a.s !== "number") return null;
+    return typeof a.cs === "number" ? a.cs : a.s;
+  }
+
   // カードの出どころの表示名。チャンネル名。末尾の「(登録者数…)」は表示とも要らないので外す(👎👍の記録と同じ整え方)。
   // [S24] RSS のカード(大前ライブなど)はチャンネルが無いので、情報源の名前(ソース)を出す。
   function channelName(item) {
@@ -2761,8 +2906,10 @@
       genBusy: {}, genErr: {}, bulk: null, req: reqLoad(), reqBusy: {}, reqClient: null,
       keeps: loadMap(KEEP_STORE), keepBusy: {}, keepClient: null, keepQueued: {}, keptFiles: {},
       ntKeep: loadMap(NTKEEP_STORE), boxReads: [], bulkRead: null, ntOpen: {}, othersCard: null,
-      focusSeries: "", filesTab: "daily"
+      focusSeries: "", filesTab: "daily", levels: null
     };
+    // [T02 S25] 👍👎のチャンネルの段(PCが埋め込んだ段に、この端末で押した分を足す)。並べる前にカードの点へ反映する。
+    try { if (W.YtLabels && W.YtLabels.initLevels) ctx.levels = W.YtLabels.initLevels(data.DASHBOARD_DATA, data.ALL_DATA, W.localStorage); } catch (e) { ctx.levels = null; }
     genRestore(ctx);
     vgenRestore(ctx);
     reqMark(ctx);
@@ -4072,8 +4219,15 @@
       if (r === "rejected") { toast(ctx, "保存できませんでした(形式エラー)", true); return; }
       if (ctx.thumbLast[row.card_key] === undefined) { if (dir === "up") ctx.sessionUp++; else ctx.sessionDown++; }
       ctx.thumbLast[row.card_key] = dir;
+      var msg = word + "を記録: " + row.shown_score + " → " + row.rating + " として扱います", it = e.card.item, ck = it.ai && it.ai.ck, before, step;
+      if (ctx.levels && ck) {                  // [T02 S25] 同じチャンネルのカードの点を、その場で1段上げ下げする
+        before = pointOf(it);
+        step = ctx.levels.press(ck, row.card_key, dir);
+        W.YtLabels.applyLevels(ctx.data.ALL_DATA, ctx.levels);
+        msg = W.YtLabels.levelMessage(word, step, before, pointOf(it));
+      }
       if (ctx.player) updateListen(ctx, ctx.player.state());
-      toast(ctx, word + "を記録: " + row.shown_score + " → " + row.rating + " として扱います" + (r === "queued" ? "(未送信。電波が戻ったら再送します)" : ""), false);
+      toast(ctx, msg + (r === "queued" ? "(未送信。電波が戻ったら再送します)" : ""), false);
     });
   }
 
@@ -4338,7 +4492,7 @@
     ui.card.className = "card" + (isStarred(it) ? " star" : "");
     if (it.thumbnail) { if (ui.thumb.getAttribute("src") !== it.thumbnail) ui.thumb.src = it.thumbnail; ui.thumb.style.display = ""; }
     else ui.thumb.style.display = "none";
-    var sc = it.ai && typeof it.ai.s === "number" ? it.ai.s : null;
+    var sc = pointOf(it);
     ui.score.textContent = sc === null ? "" : String(sc);
     ui.score.className = "score" + (sc === null ? "" : " s" + sc);
     ui.score.style.display = sc === null ? "none" : "";
@@ -4941,7 +5095,7 @@
     p.style.display = "";
     if (it.thumbnail) { if (im.getAttribute("src") !== it.thumbnail) im.src = it.thumbnail; im.style.visibility = ""; } else { im.removeAttribute("src"); im.style.visibility = "hidden"; }
     x.firstChild.textContent = W.YMListen.stripHtml(it.title);
-    var sc = it.ai && typeof it.ai.s === "number" ? it.ai.s : null;
+    var sc = pointOf(it);
     x.lastChild.textContent = (channelName(it) || "") + (sc === null ? "" : ((channelName(it) ? "・" : "") + sc));
   }
 
@@ -4960,7 +5114,7 @@
     ui.card.className = "card skcard" + (isStarred(it) ? " star" : "");
     if (it.thumbnail) { if (ui.thumb.getAttribute("src") !== it.thumbnail) ui.thumb.src = it.thumbnail; ui.thumb.style.display = ""; }
     else ui.thumb.style.display = "none";
-    var sc = it.ai && typeof it.ai.s === "number" ? it.ai.s : null;
+    var sc = pointOf(it);
     ui.score.textContent = sc === null ? "" : String(sc);
     ui.score.className = "score" + (sc === null ? "" : " s" + sc);
     ui.score.style.display = sc === null ? "none" : "";
