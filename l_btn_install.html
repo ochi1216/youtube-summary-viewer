@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<title>L ボタンの入れ方</title>
+<!--
+  L ボタン(ブックマークレット)の入れ方のページ(T02 S27、2026-12-18)。設計: youtube-manager/docs/PLAN_l_bookmarklet_20261218.md
+  公開: youtube-summary-viewer/l_btn_install.html。同じ場所の l_btn.js を読み込み、javascript: の URL にしてコピーさせる。
+-->
+<style>
+  body { margin:0; padding:16px; background:#1a1a2e; color:#e8e8f0; font-family:-apple-system,sans-serif; line-height:1.6; }
+  h1 { font-size:20px; color:#e94560; margin:0 0 12px; }
+  h2 { font-size:16px; margin:20px 0 6px; }
+  ol { padding-left:22px; margin:0; }
+  li { margin:6px 0; }
+  button { font-size:18px; font-weight:bold; padding:12px 18px; border-radius:12px; border:2px solid #e94560; background:#e94560; color:#fff; }
+  #msg { margin-left:8px; color:#4caf88; }
+  textarea { width:100%; height:90px; margin-top:10px; background:#23233d; color:#9a9ab8; border:1px solid #34345a; border-radius:8px; font-size:11px; }
+  .sub { color:#9a9ab8; font-size:13px; }
+  a { color:#e94560; }
+  b.k { color:#fff; background:#34345a; padding:0 6px; border-radius:6px; font-weight:normal; }
+</style>
+</head>
+<body>
+<h1>L ボタンの入れ方(iPhone の Safari)</h1>
+<p class="sub">YouTube のページ(m.youtube.com)に、大きなボタン(⏭ 次・+60・+30・−10・速さ)を出すブックマークです。<span id="ver"></span></p>
+
+<h2>1. コピーする</h2>
+<button id="copy" type="button">📋 コピー</button><span id="msg"></span>
+<textarea id="code" readonly></textarea>
+
+<h2>2. ブックマークを作る(最初の1回だけ)</h2>
+<ol>
+  <li>このページで、下の共有ボタン(□↑)→ <b class="k">ブックマークを追加</b>。名前を <b class="k">L ボタン</b> にして保存。</li>
+  <li>下の本のボタン(ブックマーク)→ <b class="k">編集</b> → <b class="k">L ボタン</b> をタップ。</li>
+  <li>2行目(URL)の中身を全部消し、1. でコピーしたものを貼り付けて <b class="k">完了</b>。</li>
+</ol>
+
+<h2>3. 使う</h2>
+<ol>
+  <li>Safari で <a href="https://m.youtube.com/" rel="noopener">m.youtube.com</a> を開き、ライブラリから L の再生リストを開いて、動画を再生する(縦持ちのまま。全画面にしない)。</li>
+  <li>アドレスバーに <b class="k">L ボタン</b> と打ち、候補に出たブックマークをタップする(またはブックマークの一覧からタップ)。</li>
+  <li>画面の端にボタンが出る。<b class="k">✕</b> で消える。ページを開き直したら、もう一度タップする。</li>
+  <li>試し終わったら、左の <b class="k">📋</b> で記録をコピーし、Claude に貼って送る。</li>
+</ol>
+<p class="sub">⏭ 次は「今の動画を終わりの直前まで送る」ボタンです。そのあとは YouTube が L の次の動画を始めます(見た扱いになります)。</p>
+
+<script>
+(function () {
+  var code = document.getElementById('code');
+  var msg = document.getElementById('msg');
+  var url = '';
+  fetch('l_btn.js', { cache: 'no-store' }).then(function (r) {
+    if (!r.ok) { throw new Error('HTTP ' + r.status); }
+    return r.text();
+  }).then(function (src) {
+    var m = src.match(/VER = '([^']+)'/);
+    if (m) { document.getElementById('ver').textContent = '(' + m[1] + ')'; }
+    src = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\n\s+/g, '\n').trim();
+    url = 'javascript:' + encodeURIComponent(src);
+    code.value = url;
+  }).catch(function (e) {
+    msg.style.color = '#e9a645';
+    msg.textContent = '読み込めなかった: ' + e.message;
+  });
+  document.getElementById('copy').addEventListener('click', function () {
+    if (!url) { return; }
+    function done() { msg.textContent = 'コピーした(' + url.length + '文字)'; }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(url).then(done, function () { code.select(); document.execCommand('copy'); done(); });
+    } else { code.select(); document.execCommand('copy'); done(); }
+  });
+})();
+</script>
+</body>
+</html>
