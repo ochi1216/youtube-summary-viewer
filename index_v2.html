@@ -1574,11 +1574,76 @@
     return st < idx.first;
   }
 
+  // ---- [S24] シリーズの順。名前は「数字の並びは数として比べる」(段2 < 段10) ----
+  function naturalParts(s) { return String(s || "").match(/\d+|\D+/g) || []; }
+  function compareText(a, b) { return a < b ? -1 : (a > b ? 1 : 0); }
+  // 数字は先頭の0を除いて、桁数 → 文字で比べる(大きな数でも精度が落ちない)
+  function compareParts(a, b) {
+    var i, x, y, d, n = Math.min(a.length, b.length);
+    for (i = 0; i < n; i++) {
+      x = a[i]; y = b[i];
+      if (/^\d/.test(x) && /^\d/.test(y)) {
+        x = x.replace(/^0+/, ""); y = y.replace(/^0+/, "");
+        d = (x.length - y.length) || compareText(x, y);
+      } else d = compareText(x, y);
+      if (d) return d < 0 ? -1 : 1;
+    }
+    return compareText(a.length, b.length);
+  }
+  // 全部同じなら元の文字列の順(段02 と 段2 を区別し、順序が矛盾しないようにする)
+  function naturalCompare(a, b) {
+    return compareParts(naturalParts(a), naturalParts(b)) || compareText(String(a), String(b));
+  }
+
+  // 「summary_」と末尾の「_YYYYMMDD_HHMMSS.html」を除いた名前。形が違えばファイル名のまま。
+  function sortName(filename) {
+    var m = /^summary_(.*)_\d{8}_\d{6}\.html$/.exec(filename || "");
+    return m ? m[1] : String(filename || "");
+  }
+  function isCustomFile(filename) { return /^summary_CU-/.test(filename || ""); }
+  // カスタム(CU-)は、名前の「-数字」「-段数字」の手前まで。それ以外は種類(summary_<種類>_)。
+  function seriesName(filename) {
+    var name, m;
+    if (!isCustomFile(filename)) {
+      m = /^summary_([^_]+)_/.exec(filename || "");
+      return m ? m[1] : sortName(filename);
+    }
+    name = sortName(filename).slice(3);
+    m = /-段?\d/.exec(name);
+    return (m && m.index > 0) ? name.slice(0, m.index) : name;
+  }
+  // 番号の付いた区分(佐々木-2-1-…、練功-段0-…)。大前ライブのような毎日のカスタムは含まない。
+  function isNumberedCustom(filename) {
+    return isCustomFile(filename) && seriesName(filename) !== sortName(filename).slice(3);
+  }
+
+  // ファイル名ごとの並べ替えのキー。並べるたびに1回だけ作る(大きいリストでも、比べるたびに作り直さない)。
+  // eff: 番号の付いた区分は、同じシリーズでいちばん新しい時刻にそろえる。anchorCards: その時刻を数える範囲。
+  function fileKeys(cards, anchorCards) {
+    var newest = {}, keys = {}, src = anchorCards || cards, i, fn, st, series;
+    for (i = 0; i < src.length; i++) {
+      fn = src[i].filename || "";
+      if (!isNumberedCustom(fn)) continue;
+      series = seriesName(fn); st = fileStamp(fn);
+      if (!(newest[series] >= st)) newest[series] = st;
+    }
+    for (i = 0; i < cards.length; i++) {
+      fn = cards[i].filename || "";
+      if (Object.prototype.hasOwnProperty.call(keys, fn)) continue;
+      st = fileStamp(fn);
+      series = isNumberedCustom(fn) ? seriesName(fn) : "";
+      keys[fn] = { stamp: st, eff: (series && newest[series] > st) ? newest[series] : st, name: sortName(fn), parts: naturalParts(sortName(fn)) };
+    }
+    return keys;
+  }
+
   // 読む順。order: "score"(点数の高い順・★は先頭・サマリーをまたぐ) | "newest"(サマリーごと・新しい順) | "oldest"(古い順)
-  // cards: [{filename, iIdx, item, key, category}]。元の配列は変えない。
-  function sortCards(cards, order) {
-    var arr = [], i;
-    for (i = 0; i < cards.length; i++) arr.push({ c: cards[i], n: i });
+  //   | "series"([S24] 資料タブの続きから聴く。名前の順 → カードの位置。★と点は見ない)
+  // cards: [{filename, iIdx, item, key, category}]。元の配列は変えない。anchorCards: シリーズの時刻を数える範囲(無ければ cards)。
+  function sortCards(cards, order, anchorCards) {
+    var arr = [], i, keys = fileKeys(cards, anchorCards);
+    for (i = 0; i < cards.length; i++) arr.push({ c: cards[i], n: i, k: keys[cards[i].filename || ""] });
+    function byName(a, b) { return compareParts(a.k.parts, b.k.parts) || compareText(a.k.name, b.k.name); }
     arr.sort(function (a, b) {
       var x = a.c, y = b.c, d;
       // [S15] N の話題の束ね(summary_NT_)は、どの順でも先に聴く
@@ -1586,7 +1651,7 @@
       if (d) return d;
       // [S21] 束ねの中は、回ごとに書かれた順(箱のまとめ → 代表 → ほかの話題)。点数では並べ替えない
       if (isBundleFile(x.filename)) {
-        d = fileStamp(y.filename) - fileStamp(x.filename);
+        d = b.k.stamp - a.k.stamp;
         if (order === "oldest") d = -d;
         if (!d && x.filename !== y.filename) d = x.filename < y.filename ? -1 : 1;
         return d || (x.iIdx - y.iIdx) || (a.n - b.n);
@@ -1596,13 +1661,16 @@
         if (d) return d;
         d = scoreOf(y.item) - scoreOf(x.item);
         if (d) return d;
-        d = fileStamp(y.filename) - fileStamp(x.filename);
+        d = (b.k.eff - a.k.eff) || byName(a, b) || (b.k.stamp - a.k.stamp);
+        if (d) return d;
+      } else if (order === "series") {
+        d = byName(a, b) || (b.k.stamp - a.k.stamp);
         if (d) return d;
       } else {
-        d = fileStamp(y.filename) - fileStamp(x.filename);
-        if (order === "oldest") d = -d;
+        d = (b.k.eff - a.k.eff) * (order === "oldest" ? -1 : 1);
         if (d) return d;
-        if (x.filename !== y.filename) return x.filename < y.filename ? -1 : 1;
+        d = byName(a, b) || ((b.k.stamp - a.k.stamp) * (order === "oldest" ? -1 : 1));
+        if (d) return d;
         // 同じサマリーの中は、AIの点が高い順(点の無いものは0点扱いで後ろ)。同点は並んでいる順。
         d = scoreOf(y.item) - scoreOf(x.item);
         if (d) return d;
@@ -1639,7 +1707,7 @@
       if (opts.isRead && opts.isRead(c)) continue;
       pool.push(c);
     }
-    var ordered = sortCards(pool, opts.order || "score");
+    var ordered = sortCards(pool, opts.order || "score", cards);     // [S24] シリーズの時刻は、除く前の全カードで数える
     var session = [], sec = 0;
     for (i = 0; i < ordered.length; i++) {
       var a = autoDepth(opts.listenDepth, ordered[i].item, ordered[i].category);
@@ -1778,6 +1846,7 @@
     DEPTHS: DEPTHS, LIMIT_SEC: LIMIT_SEC, CHARS_PER_SEC: CHARS_PER_SEC,
     byDepth: byDepth, byKey: byKey, stripHtml: stripHtml, plainBlocks: plainBlocks, splitSentences: splitSentences, pointBlocks: pointBlocks, segsOf: segsOf, parts: parts, estimateSec: estimateSec,
     minutesLabel: minutesLabel, durLabel: durLabel, perDepth: perDepth, autoDepth: autoDepth, sortCards: sortCards, plan: plan, fileStamp: fileStamp,
+    naturalCompare: naturalCompare, sortName: sortName, isCustomFile: isCustomFile, seriesName: seriesName, isNumberedCustom: isNumberedCustom,
     isBundleFile: isBundleFile, isOthersItem: isOthersItem, isShortBundleItem: isShortBundleItem, bundleMembers: bundleMembers, bundleIndex: bundleIndex, dropByBundle: dropByBundle,
     OTHERS_CHANNEL: OTHERS_CHANNEL
   };
@@ -2463,6 +2532,10 @@
     ".ym .btn{font-size:.95rem;padding:12px 14px;border-radius:10px;border:1px solid #cbd5e0;background:#fff;color:#2d3748;text-decoration:none;display:inline-block;min-height:20px}",
     ".ym .files{background:#fff;border:1px solid #e2e8f0;border-radius:12px;margin:8px 0}",
     ".ym .frow{display:flex;align-items:center;gap:10px;padding:12px;border-bottom:1px solid #edf2f7;font-size:.95rem}",
+    ".ym .ftabs{display:flex;gap:8px;margin:8px 0}.ym .ftabs button{flex:1;padding:10px 6px;font-size:.95rem;border-radius:10px;border:1px solid #cbd5e0;background:#fff;color:#2d3748}",
+    ".ym .ftabs button.on{background:#1a1a2e;border-color:#1a1a2e;color:#fff;font-weight:bold}",
+    ".ym .shd{display:flex;align-items:center;gap:8px;padding:12px;background:#f7fafc;border-bottom:1px solid #edf2f7;font-size:.95rem;font-weight:bold;cursor:pointer}",
+    ".ym .shd .h{flex:1}.ym .shd button{font-size:.8rem;padding:6px 8px;border-radius:8px;border:1px solid #cbd5e0;background:#fff;color:#2d3748;white-space:nowrap}",
     ".ym .frow:last-child{border-bottom:0}.ym .frow input{width:22px;height:22px}.ym .frow .h{flex:1}.ym .frow .n{color:#718096;font-size:.85rem}",
     ".ym .frow .unr{font-size:.8rem;padding:6px 8px;border-radius:8px;border:1px solid #cbd5e0;background:#fff;color:#2d3748;white-space:nowrap}",
     ".ym .frow .kp{font-size:.8rem;padding:6px 8px;border-radius:8px;border:1px solid #cbd5e0;background:#fff;color:#2d3748;white-space:nowrap}",
@@ -2685,7 +2758,8 @@
       dictStore: null, dictClient: null, hist: [], lastSource: "", pinKey: lsGet("ymBetaPin") || null, metaKey: "",
       genBusy: {}, genErr: {}, bulk: null, req: reqLoad(), reqBusy: {}, reqClient: null,
       keeps: loadMap(KEEP_STORE), keepBusy: {}, keepClient: null, keepQueued: {}, keptFiles: {},
-      ntKeep: loadMap(NTKEEP_STORE), boxReads: [], bulkRead: null, ntOpen: {}, othersCard: null
+      ntKeep: loadMap(NTKEEP_STORE), boxReads: [], bulkRead: null, ntOpen: {}, othersCard: null,
+      focusSeries: "", filesTab: "daily"
     };
     genRestore(ctx);
     vgenRestore(ctx);
@@ -2757,16 +2831,17 @@
     writeOld(pairs);
   }
 
-  // サマリーの種類(ファイル名の summary_<種類>_ から)。Short / BBT / RSS / S など。
+  // サマリーの種類(ファイル名の summary_<種類>_ から)。Short / BBT / RSS / S など。[S24] カスタム(CU-)はシリーズごと。
   function typeOfFile(filename) {
+    if (W.YMListen.isCustomFile(filename)) return "CU-" + W.YMListen.seriesName(filename);
     var m = /^summary_([^_]+)_/i.exec(filename || "");
     return m ? m[1] : "";
   }
-  // 種類ごとの未読(全期間)。多い順。
+  // 種類ごとの未読(全期間)。多い順。[S24] 保持中は数えない(資料タブで聴く)。
   function typeStats(ctx) {
-    var map = {}, out = [], i, t, k;
+    var map = {}, out = [], i, t, k, kept = keptMap(ctx);
     for (i = 0; i < ctx.cards.length; i++) {
-      if (isReadCard(ctx, ctx.cards[i]) || (ctx.cards[i].item && ctx.cards[i].item.is_error)) continue;
+      if (kept[ctx.cards[i].filename] || isReadCard(ctx, ctx.cards[i]) || (ctx.cards[i].item && ctx.cards[i].item.is_error)) continue;
       t = typeOfFile(ctx.cards[i].filename);
       if (!t) continue;
       map[t] = (map[t] || 0) + 1;
@@ -2776,15 +2851,32 @@
     return out;
   }
 
+  // [S24] 資料タブのシリーズ(保持中のカスタム)のカード。
+  function seriesCards(ctx, name) {
+    var out = [], i, fn, kept = keptMap(ctx);
+    for (i = 0; i < ctx.cards.length; i++) {
+      fn = ctx.cards[i].filename;
+      if (kept[fn] && W.YMListen.isCustomFile(fn) && W.YMListen.seriesName(fn) === name) out.push(ctx.cards[i]);
+    }
+    return out;
+  }
+
   function makePlan(ctx, all) {
-    var cards = ctx.cards, checked = checkedMap(ctx), i;
-    // 種類を絞って聴く間は、その種類の未読を全期間から集める(聴くサマリーのチェックは見ない)。
-    if (ctx.focusType) {
-      cards = []; checked = {};
-      for (i = 0; i < ctx.cards.length; i++) if (typeOfFile(ctx.cards[i].filename).toLowerCase() === ctx.focusType.toLowerCase()) cards.push(ctx.cards[i]);
+    var cards = ctx.cards, checked = checkedMap(ctx), order = ctx.order, i, kept;
+    // [S24] 「続きから聴く」の間は、そのシリーズの保持中のカードを、区分の順で聴く(聴くサマリーのチェックは見ない)。
+    if (ctx.focusSeries) {
+      cards = seriesCards(ctx, ctx.focusSeries); checked = {}; order = "series";
+    }
+    // 種類を絞って聴く間は、その種類の未読を全期間から集める(聴くサマリーのチェックは見ない)。[S24] 保持中は入れない。
+    else if (ctx.focusType) {
+      cards = []; checked = {}; kept = keptMap(ctx);
+      for (i = 0; i < ctx.cards.length; i++) {
+        if (kept[ctx.cards[i].filename]) continue;
+        if (typeOfFile(ctx.cards[i].filename).toLowerCase() === ctx.focusType.toLowerCase()) cards.push(ctx.cards[i]);
+      }
     }
     return W.YMListen.plan(cards, {
-      order: ctx.order, listenDepth: W.ListenDepth, rate: ctx.rate, checkedFiles: checked, limitSec: all ? Infinity : undefined,
+      order: order, listenDepth: W.ListenDepth, rate: ctx.rate, checkedFiles: checked, limitSec: all ? Infinity : undefined,
       // [S15] N の題名カードは、束ね(NT)があるときは既定で聴かない。設定 ymBetaTitleN=1、または N に絞って聴くときは聴く
       includeTitleN: lsGet("ymBetaTitleN") === "1" || (ctx.focusType && ctx.focusType.toUpperCase() === "N"),
       keepTitle: function (c) { return keepTitle(ctx, c); },
@@ -3337,11 +3429,17 @@
     }
     var out = [], k;
     for (k in map) if (Object.prototype.hasOwnProperty.call(map, k) && map[k].total > 0) out.push(map[k]);
-    out.sort(function (a, b) { return a.file.filename < b.file.filename ? 1 : (a.file.filename > b.file.filename ? -1 : 0); });
+    // [S24] 名前の順(数字は数として比べる)。同じ名前は新しい順。
+    var L = W.YMListen;
+    out.sort(function (a, b) {
+      var x = a.file.filename, y = b.file.filename;
+      return L.naturalCompare(L.sortName(x), L.sortName(y)) || (L.fileStamp(y) - L.fileStamp(x)) || (x < y ? -1 : (x > y ? 1 : 0));
+    });
     return out;
   }
 
-  function fileRow(ctx, s, rerender) {
+  // label: 見出しを差し替えるときだけ(資料タブの区分の名前)。
+  function fileRow(ctx, s, rerender, label) {
     var doc = ctx.doc, row = el(doc, "label", "frow"), cb = el(doc, "input");
     row.setAttribute("data-file", s.file.filename);
     cb.type = "checkbox"; cb.checked = isChecked(ctx, s.file.filename);
@@ -3351,7 +3449,7 @@
       rerender();
     });
     row.appendChild(cb);
-    row.appendChild(el(doc, "span", "h", W.YMBeta.fileHeading(s.file)));
+    row.appendChild(el(doc, "span", "h", label || W.YMBeta.fileHeading(s.file)));
     row.appendChild(el(doc, "span", "n", "未読 " + s.unread + " / " + s.total + "件"));
     // [S20] 既読が1件でもあれば「↺ 未読に戻す」。行は label なので、押してもチェックが切り替わらないように止める
     if (s.unread < s.total) {
@@ -3620,21 +3718,26 @@
     if (!W.confirm(msg + "(8秒間は取り消せます)")) return;
     var oldPairs = ymb.oldReadPairs(lsGet(ymb.OLD_STATE_KEY), res.pairs);
     var hadOwn = Object.prototype.hasOwnProperty.call(ctx.ownFiles, fn), prevOwn = ctx.ownFiles[fn];
+    var keptFile = keepOf(ctx, fn).kept;          // [S24] 保持中は、聴くチェックを勝手にオンにしない
     ctx.read = res.read; persistRead(ctx);
     if (oldPairs.length) {
       var t = ymb.removeOldRead(lsGet(ymb.OLD_STATE_KEY), oldPairs);
       if (t !== null) lsSet(ymb.OLD_STATE_KEY, t);
     }
-    ctx.ownFiles[fn] = true;
-    lsSet("ymBetaFiles", JSON.stringify(ctx.ownFiles));
+    if (!keptFile) {
+      ctx.ownFiles[fn] = true;
+      lsSet("ymBetaFiles", JSON.stringify(ctx.ownFiles));
+    }
     rerender();
     toast(ctx, res.count + "件を未読に戻しました" + (res.others ? "(ほかのサマリー " + res.others + "件も)" : ""), false, {
       label: "取り消す", ms: 8000,
       run: function () {
         ctx.read = ymb.restoreKeys(ctx.read, res.removed); persistRead(ctx);
         if (oldPairs.length) writeOld(oldPairs);
-        if (hadOwn) ctx.ownFiles[fn] = prevOwn; else delete ctx.ownFiles[fn];
-        lsSet("ymBetaFiles", JSON.stringify(ctx.ownFiles));
+        if (!keptFile) {
+          if (hadOwn) ctx.ownFiles[fn] = prevOwn; else delete ctx.ownFiles[fn];
+          lsSet("ymBetaFiles", JSON.stringify(ctx.ownFiles));
+        }
         if (ctx.sheet && ctx.sheet.getAttribute("data-mode") === "files") { openAllFiles(ctx); renderHomeBehind(ctx); }
         else renderHome(ctx);
         toast(ctx, "取り消しました", false);
@@ -3660,12 +3763,100 @@
     sh.appendChild(tb);
   }
 
-  function openAllFiles(ctx) {
+  // [S24] シート「聴くサマリー」は「毎日」と「📚 資料」(保持中)の2つのタブ。tab を省くと、今のタブのまま開き直す。
+  function openAllFiles(ctx, tab) {
+    if (tab) ctx.filesTab = tab;
     var doc = ctx.doc, sh = openSheet(ctx, "files", "聴くサマリー"), stats = fileStats(ctx), box = el(doc, "div", "files"), i;
+    var kept = keptMap(ctx), daily = [], keep = [], nd = 0, nk = 0, tabs = el(doc, "div", "ftabs");
     function again() { openAllFiles(ctx); renderHomeBehind(ctx); }
-    for (i = 0; i < stats.length; i++) box.appendChild(fileRow(ctx, stats[i], again));
-    sh.appendChild(el(doc, "div", "dnote", "チェックを外したサマリーは、「▶ 聴く」で読みません。"));
+    function tabButton(name, text) {
+      var b = el(doc, "button", ctx.filesTab === name ? "on" : "", text);
+      b.type = "button"; b.setAttribute("data-tab", name);
+      b.addEventListener("click", function () { openAllFiles(ctx, name); });
+      tabs.appendChild(b);
+    }
+    for (i = 0; i < stats.length; i++) {
+      if (kept[stats[i].file.filename]) { keep.push(stats[i]); nk += stats[i].unread; }
+      else { daily.push(stats[i]); nd += stats[i].unread; }
+    }
+    tabButton("daily", "毎日 " + nd);
+    tabButton("shiryo", "📚 資料 " + nk);
+    sh.appendChild(tabs);
+    if (ctx.filesTab === "shiryo") {
+      sh.appendChild(el(doc, "div", "dnote", "📌保持したサマリーです。チェックを入れると、ホームの ▶ 聴く にも入ります。"));
+      fillShiryo(ctx, box, keep, again);
+    } else {
+      sh.appendChild(el(doc, "div", "dnote", "チェックを外したサマリーは、「▶ 聴く」で読みません。"));
+      for (i = 0; i < daily.length; i++) box.appendChild(fileRow(ctx, daily[i], again));
+      if (!daily.length) box.appendChild(el(doc, "div", "frow", "ここに出すサマリーはありません。"));
+    }
     sh.appendChild(box);
+  }
+
+  // [S24] 資料タブの束。カスタムはシリーズごと、それ以外の保持は「その他の保持」(最後)。stats は名前の順に並んでいる。
+  function shiryoGroups(stats) {
+    var L = W.YMListen, map = {}, names = [], other = null, out = [], i, g, fn, name;
+    for (i = 0; i < stats.length; i++) {
+      fn = stats[i].file.filename;
+      if (L.isCustomFile(fn)) {
+        name = L.seriesName(fn);
+        if (!Object.prototype.hasOwnProperty.call(map, name)) { map[name] = { name: name, key: name, custom: true, rows: [], unread: 0, total: 0 }; names.push(name); }
+        g = map[name];
+      } else {
+        if (!other) other = { name: "その他の保持", key: "*other", custom: false, rows: [], unread: 0, total: 0 };
+        g = other;
+      }
+      g.rows.push(stats[i]); g.unread += stats[i].unread; g.total += stats[i].total;
+    }
+    names.sort(L.naturalCompare);
+    for (i = 0; i < names.length; i++) out.push(map[names[i]]);
+    if (other) out.push(other);
+    return out;
+  }
+
+  // [S24] 束の見出し(開閉・続きから聴く)と行を box に足す。開閉の記録が無い束は、未読があれば開く。
+  function fillShiryo(ctx, box, stats, again) {
+    var doc = ctx.doc, groups = shiryoGroups(stats), saved = readJson("ymBetaShiryoOpen") || {}, i;
+    if (!groups.length) { box.appendChild(el(doc, "div", "frow", "保持したサマリーはまだありません。各行の「📌 保持」で入ります。")); return; }
+    function add(g) {
+      var open = Object.prototype.hasOwnProperty.call(saved, g.key) ? !!saved[g.key] : g.unread > 0;
+      var head = el(doc, "div", "shd"), j, label, fn, pb;
+      head.setAttribute("data-series", g.name);
+      head.setAttribute("data-open", open ? "1" : "0");
+      head.appendChild(el(doc, "span", "h", (open ? "▼ " : "▶ ") + g.name + " " + g.rows.length + (g.custom ? "区分" : "件") + "・未読 " + g.unread + " / 全 " + g.total));
+      head.addEventListener("click", function () {
+        var next = {}, k, m, y = ctx.sheet.scrollTop;
+        for (m = 0; m < groups.length; m++) {
+          k = groups[m].key;
+          if (Object.prototype.hasOwnProperty.call(saved, k)) next[k] = saved[k];
+        }
+        next[g.key] = !open;
+        lsSet("ymBetaShiryoOpen", JSON.stringify(next));
+        openAllFiles(ctx);
+        ctx.sheet.scrollTop = y;
+      });
+      if (g.custom && g.unread > 0) {
+        pb = el(doc, "button", "", "▶ 続きから聴く");
+        pb.type = "button";
+        pb.addEventListener("click", function (e) { e.preventDefault(); e.stopPropagation(); startSeries(ctx, g.name); });
+        head.appendChild(pb);
+      }
+      box.appendChild(head);
+      if (!open) return;
+      for (j = 0; j < g.rows.length; j++) {
+        fn = g.rows[j].file.filename;
+        label = g.custom ? W.YMListen.sortName(fn).slice(3 + g.name.length).replace(/^-/, "") : "";
+        box.appendChild(fileRow(ctx, g.rows[j], again, label));
+      }
+    }
+    for (i = 0; i < groups.length; i++) add(groups[i]);
+  }
+
+  // [S24] 資料タブの「続きから聴く」。押した操作の中で始める(iOSは、押した操作の中でないと音を出せない)。
+  function startSeries(ctx, name) {
+    ctx.focusSeries = name; ctx.focusType = "";
+    closeSheet(ctx);
+    startListening(ctx, makePlan(ctx));
   }
 
   // シートを開いたまま、後ろのホームの数字だけ更新する。
@@ -3757,12 +3948,13 @@
 
     // 種類を絞って聴く(その場かぎり。元に戻すと今日の未読の通常の状態に戻る)
     var tstats = typeStats(ctx);
-    if (ctx.focusType) {
+    if (ctx.focusType || ctx.focusSeries) {
       var fb = el(doc, "div", "compass");
       fb.appendChild(el(doc, "div", "eyebrow", "🎯 絞り込み中"));
-      fb.appendChild(el(doc, "div", "t", ctx.focusType + " の未読だけを聴きます(全期間・" + plan.total + "件)"));
+      fb.appendChild(el(doc, "div", "t", ctx.focusSeries ? "📚 " + ctx.focusSeries + " の未読を順に聴きます(" + plan.total + "件)" :
+        ctx.focusType + " の未読だけを聴きます(全期間・" + plan.total + "件)"));
       var back = el(doc, "button", "btn", "↩ 元に戻す"); back.id = "ymFocusOff";
-      back.addEventListener("click", function () { ctx.focusType = ""; renderHome(ctx); });
+      back.addEventListener("click", function () { ctx.focusType = ""; ctx.focusSeries = ""; renderHome(ctx); });
       fb.appendChild(back);
       root.appendChild(fb);
     }
@@ -3773,7 +3965,7 @@
         var on = ctx.focusType && ctx.focusType.toLowerCase() === ts.type.toLowerCase();
         var tb = el(doc, "button", "chip" + (on ? " on" : ""), ts.type + " " + ts.unread);
         tb.setAttribute("data-type", ts.type);
-        tb.addEventListener("click", function () { ctx.focusType = on ? "" : ts.type; renderHome(ctx); });
+        tb.addEventListener("click", function () { ctx.focusType = on ? "" : ts.type; ctx.focusSeries = ""; renderHome(ctx); });
         trow.appendChild(tb);
       })(tstats[i]);
       root.appendChild(trow);
@@ -3781,8 +3973,8 @@
 
     // 今日届いたサマリー(人の言葉の見出し・未読/カード数・聴くかどうかのチェック)
     var stats = fileStats(ctx), t0 = ymb.startOfDay(now), todays = [];
-    var hidden = 0;
-    for (i = 0; i < stats.length; i++) if (ymb.fileDayStart(stats[i].file) === t0) {
+    var hidden = 0, keptNow = keptMap(ctx);
+    for (i = 0; i < stats.length; i++) if (!keptNow[stats[i].file.filename] && ymb.fileDayStart(stats[i].file) === t0) {
       if (stats[i].unread > 0 || ctx.showAllToday) todays.push(stats[i]); else hidden++;
     }
     root.appendChild(el(doc, "div", "eyebrow", "今日届いたサマリー(チェックしたものを聴きます)"));
@@ -3798,11 +3990,17 @@
 
     var row2 = el(doc, "div", "row");
     var all = el(doc, "button", "btn", "すべてのサマリー…");
-    all.addEventListener("click", function () { openAllFiles(ctx); });
+    all.addEventListener("click", function () { openAllFiles(ctx, "daily"); });
     var older = el(doc, "button", "btn", "昨日以前をすべて既読");
     older.addEventListener("click", function () { markOlderRead(ctx); });
     var list = el(doc, "a", "btn", "一覧で見る"); list.href = "index.html";
-    row2.appendChild(all); row2.appendChild(older); row2.appendChild(list);
+    row2.appendChild(all);
+    if (Object.keys(keptNow).length) {          // [S24] 保持中(資料)への入口
+      var sh = el(doc, "button", "btn", "📚 資料(未読 " + keptUnread + "件)"); sh.id = "ymShiryoBtn";
+      sh.addEventListener("click", function () { openAllFiles(ctx, "shiryo"); });
+      row2.appendChild(sh);
+    }
+    row2.appendChild(older); row2.appendChild(list);
     root.appendChild(row2);
     if (labelClient(ctx)) {
       var lb = el(doc, "button", "btn", labelButtonText(ctx));
