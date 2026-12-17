@@ -6,18 +6,22 @@
 <meta name="robots" content="noindex, nofollow">
 <title>L ボタンの入れ方</title>
 <!--
-  L ボタン(ブックマークレット)の入れ方のページ(T02 S27、2026-12-18)。設計: youtube-manager/docs/PLAN_l_bookmarklet_20261218.md
-  公開: youtube-summary-viewer/l_btn_install.html。同じ場所の l_btn.js を読み込み、javascript: の URL にしてコピーさせる。
+  L ボタンの入れ方のページ(T02 S27、2026-12-18)。設計: youtube-manager/docs/PLAN_l_bookmarklet_20261218.md
+  公開: youtube-summary-viewer/l_btn_install.html。
+  - Userscripts で入れる(v0.3〜。おすすめ): 同じ場所の l_btn.user.js を開かせる / コピーさせる。
+  - ブックマークで入れる(v0.1〜): l_btn.js を読み込み、javascript: の URL にしてコピーさせる。
+  L の再生リストの ID はこのページに書かない(公開の場所のため)。
 -->
 <style>
   body { margin:0; padding:16px; background:#1a1a2e; color:#e8e8f0; font-family:-apple-system,sans-serif; line-height:1.6; }
   h1 { font-size:20px; color:#e94560; margin:0 0 12px; }
-  h2 { font-size:16px; margin:20px 0 6px; }
+  h2 { font-size:17px; margin:24px 0 6px; border-top:1px solid #34345a; padding-top:14px; }
+  h3 { font-size:15px; margin:16px 0 4px; }
   ol { padding-left:22px; margin:0; }
   li { margin:6px 0; }
-  button { font-size:18px; font-weight:bold; padding:12px 18px; border-radius:12px; border:2px solid #e94560; background:#e94560; color:#fff; }
-  #msg { margin-left:8px; color:#4caf88; }
-  textarea { width:100%; height:90px; margin-top:10px; background:#23233d; color:#9a9ab8; border:1px solid #34345a; border-radius:8px; font-size:11px; }
+  button, a.btn { display:inline-block; font-size:17px; font-weight:bold; padding:10px 16px; border-radius:12px; border:2px solid #e94560; background:#e94560; color:#fff; text-decoration:none; margin:4px 0; }
+  .msg { margin-left:8px; color:#4caf88; }
+  textarea { width:100%; height:70px; margin-top:8px; background:#23233d; color:#9a9ab8; border:1px solid #34345a; border-radius:8px; font-size:11px; }
   .sub { color:#9a9ab8; font-size:13px; }
   a { color:#e94560; }
   b.k { color:#fff; background:#34345a; padding:0 6px; border-radius:6px; font-weight:normal; }
@@ -25,52 +29,84 @@
 </head>
 <body>
 <h1>L ボタンの入れ方(iPhone の Safari)</h1>
-<p class="sub">YouTube のページ(m.youtube.com)に、大きなボタン(⏭ 次・+60・+30・−10・速さ)を出すブックマークです。<span id="ver"></span></p>
+<p class="sub">YouTube のページ(m.youtube.com)の動画の画面に、大きなボタン(⏮ 前・⏭ 次・早送り・速さ)を出します。<span id="ver"></span></p>
 
-<h2>1. コピーする</h2>
-<button id="copy" type="button">📋 コピー</button><span id="msg"></span>
+<h2>A. Userscripts で入れる(おすすめ。ボタンが自動で出る)</h2>
+
+<h3>1. Userscripts を入れる(最初の1回だけ)</h3>
+<ol>
+  <li>App Store で <b class="k">Userscripts</b>(無料)を入れて、一度開く。保存先のフォルダを聞かれたら、そのまま決める。</li>
+  <li>iPhone の <b class="k">設定</b> → <b class="k">アプリ</b> → <b class="k">Safari</b> → <b class="k">機能拡張</b> → <b class="k">Userscripts</b> をオン。「m.youtube.com」(または すべての Web サイト)を <b class="k">許可</b> にする。</li>
+</ol>
+
+<h3>2. L ボタンを足す</h3>
+<ol>
+  <li>下の「スクリプトを開く」を押す。</li>
+  <li>アドレスバーの左の <b class="k">ぁあ</b>(またはパズルの印)→ <b class="k">Userscripts</b> → 「インストール」(Install)を押す。</li>
+</ol>
+<a class="btn" href="l_btn.user.js">📜 スクリプトを開く</a>
+<p class="sub">「インストール」が出ないとき: 下の「コピー」を押し、Userscripts の画面で <b class="k">＋</b> → 新しい JS を作って、中身を全部消して貼り付け、保存する。</p>
+<button id="copyUser" type="button">📋 スクリプトをコピー</button><span id="msgUser" class="msg"></span>
+
+<h3>3. ホーム画面に「L」を置く(最初の1回だけ)</h3>
+<ol>
+  <li>Safari で <a href="https://m.youtube.com/" rel="noopener">m.youtube.com</a> を開き、マイページ(ライブラリ)→ 再生リスト → <b class="k">L</b> を開く。</li>
+  <li>共有(□↑)→ <b class="k">ホーム画面に追加</b>。名前を <b class="k">L</b> にする。<b>「Webアプリとして開く」はオフ</b>にして追加。</li>
+</ol>
+
+<h3>4. 使う</h3>
+<ol>
+  <li>ホーム画面の <b class="k">L</b> をタップ → L の画面で <b class="k">すべて再生</b>(または動画)をタップ。</li>
+  <li>ボタンが自動で出る。下の1行に「🔧 プレーヤーの操作: 使える」と出れば、⏮・⏭ も使える。</li>
+  <li>確かめ終わったら、左の <b class="k">📋</b> で記録をコピーし、Claude に貼って送る。</li>
+</ol>
+
+<h2>B. ブックマークで入れる(拡張を入れないとき)</h2>
+<p class="sub">ページを開くたびに、ブックマークを1回タップする必要があります。</p>
+<button id="copy" type="button">📋 ブックマーク用にコピー</button><span id="msg" class="msg"></span>
 <textarea id="code" readonly></textarea>
-
-<h2>2. ブックマークを作る(最初の1回だけ)</h2>
 <ol>
-  <li>このページで、下の共有ボタン(□↑)→ <b class="k">ブックマークを追加</b>。名前を <b class="k">L ボタン</b> にして保存。</li>
-  <li>下の本のボタン(ブックマーク)→ <b class="k">編集</b> → <b class="k">L ボタン</b> をタップ。</li>
-  <li>2行目(URL)の中身を全部消し、1. でコピーしたものを貼り付けて <b class="k">完了</b>。</li>
+  <li>このページで、共有(□↑)→ <b class="k">ブックマークを追加</b>。名前を <b class="k">L ボタン</b> にして保存。</li>
+  <li>ブックマーク → <b class="k">編集</b> → <b class="k">L ボタン</b> → URL を全部消して、コピーしたものを貼り付けて <b class="k">完了</b>。</li>
+  <li>m.youtube.com で L の動画を再生し、アドレスバーに <b class="k">L ボタン</b> と打って、候補のブックマークをタップする。</li>
 </ol>
-
-<h2>3. 使う</h2>
-<ol>
-  <li>Safari で <a href="https://m.youtube.com/" rel="noopener">m.youtube.com</a> を開き、ライブラリから L の再生リストを開いて、動画を再生する(縦持ちのまま。全画面にしない)。</li>
-  <li>アドレスバーに <b class="k">L ボタン</b> と打ち、候補に出たブックマークをタップする(またはブックマークの一覧からタップ)。</li>
-  <li>画面の端にボタンが出る。<b class="k">✕</b> で消える。ページを開き直したら、もう一度タップする。</li>
-  <li>試し終わったら、左の <b class="k">📋</b> で記録をコピーし、Claude に貼って送る。</li>
-</ol>
-<p class="sub">⏭ 次は「今の動画を終わりの直前まで送る」ボタンです。そのあとは YouTube が L の次の動画を始めます(見た扱いになります)。</p>
+<p class="sub">⏭ 次は「今の動画を終わりの直前まで送る」ボタンです(見た扱いになります)。⏮ 前は見た扱いにしません。</p>
 
 <script>
 (function () {
+  function copyText(text, msgEl, label) {
+    function done() { msgEl.textContent = label + '(' + text.length + '文字)'; }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, function () { msgEl.textContent = 'コピーできなかった'; });
+    } else { msgEl.textContent = 'コピーできない'; }
+  }
+  function fail(el, e) { el.style.color = '#e9a645'; el.textContent = '読み込めなかった: ' + e.message; }
+  function get(path) {
+    return fetch(path, { cache: 'no-store' }).then(function (r) {
+      if (!r.ok) { throw new Error('HTTP ' + r.status); }
+      return r.text();
+    });
+  }
+
   var code = document.getElementById('code');
   var msg = document.getElementById('msg');
   var url = '';
-  fetch('l_btn.js', { cache: 'no-store' }).then(function (r) {
-    if (!r.ok) { throw new Error('HTTP ' + r.status); }
-    return r.text();
-  }).then(function (src) {
+  get('l_btn.js').then(function (src) {
     var m = src.match(/VER = '([^']+)'/);
     if (m) { document.getElementById('ver').textContent = '(' + m[1] + ')'; }
     src = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\n\s+/g, '\n').trim();
     url = 'javascript:' + encodeURIComponent(src);
     code.value = url;
-  }).catch(function (e) {
-    msg.style.color = '#e9a645';
-    msg.textContent = '読み込めなかった: ' + e.message;
-  });
+  }).catch(function (e) { fail(msg, e); });
   document.getElementById('copy').addEventListener('click', function () {
-    if (!url) { return; }
-    function done() { msg.textContent = 'コピーした(' + url.length + '文字)'; }
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(url).then(done, function () { code.select(); document.execCommand('copy'); done(); });
-    } else { code.select(); document.execCommand('copy'); done(); }
+    if (url) { copyText(url, msg, 'コピーした'); }
+  });
+
+  var msgUser = document.getElementById('msgUser');
+  var userSrc = '';
+  get('l_btn.user.js').then(function (src) { userSrc = src; }).catch(function (e) { fail(msgUser, e); });
+  document.getElementById('copyUser').addEventListener('click', function () {
+    if (userSrc) { copyText(userSrc, msgUser, 'コピーした'); }
   });
 })();
 </script>

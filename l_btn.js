@@ -6,7 +6,7 @@
    公開: youtube-summary-viewer/l_btn.js(入れ方のページ l_btn_install.html が読み込んで javascript: の URL にする)。 */
 (function () {
   var ID = 'lbtn-root';
-  var VER = 'v0.2';
+  var VER = 'v0.3';
   var old = document.getElementById(ID);
   if (old) { old.remove(); }
   if (window.__lbtnTimer) { clearInterval(window.__lbtnTimer); window.__lbtnTimer = null; }
@@ -24,6 +24,7 @@
     var m = location.href.match(/[?&]v=([\w-]{6,})/);
     return m ? m[1] : '';
   }
+  function isWatch() { return /^\/watch/.test(location.pathname); }
   function getVideo() {
     return document.querySelector('video.html5-main-video') || document.querySelector('video');
   }
@@ -215,6 +216,13 @@
     var v = getVideo();
     var id = vid();
     var ad = isAd();
+    /* v0.3: 動画の画面(/watch)でだけ出す。プレーヤーの操作が使えるかが変わったら記録する */
+    root.style.display = isWatch() ? '' : 'none';
+    var pl = !!player();
+    if (pl !== state.lastPl) {
+      state.lastPl = pl;
+      if (isWatch()) { log('🔧 プレーヤーの操作: ' + (pl ? '使える' : '使えない')); } else { state.lastPl = undefined; }
+    }
     if (ad !== state.lastAd) {
       state.lastAd = ad;
       log(ad ? '📺 広告が出た(' + id + ')' : '✅ 広告が終わった');
@@ -238,5 +246,7 @@
     if (v && !ad && Math.abs(v.playbackRate - state.rate) > 0.01) { applyRate(); }
   }, 1000);
 
-  log('✅ L ボタン ' + VER + ' を出した(' + (vid() || '動画なし') + ')');
+  state.lastPl = undefined;
+  root.style.display = isWatch() ? '' : 'none';
+  log('✅ L ボタン ' + VER + ' を出した(' + (vid() || '動画なし') + '・' + (window.__lbtnVia || 'ブックマーク') + ')');
 })();
