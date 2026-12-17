@@ -2617,9 +2617,11 @@
   function lsSet(k, v) { try { W.localStorage.setItem(k, v); return true; } catch (e) { return false; } }
   function isStarred(item) { return !!item && (item.is_favorite === true || item.category === "Followed Note"); }
 
-  // チャンネル名。末尾の「(登録者数…)」は表示とも要らないので外す(👎👍の記録と同じ整え方)。
+  // カードの出どころの表示名。チャンネル名。末尾の「(登録者数…)」は表示とも要らないので外す(👎👍の記録と同じ整え方)。
+  // [S24] RSS のカード(大前ライブなど)はチャンネルが無いので、情報源の名前(ソース)を出す。
   function channelName(item) {
     var c = item && typeof item.channel === "string" ? item.channel : "";
+    if (!c && item && item.type === "rss" && typeof item.source === "string") c = item.source;
     return c.replace(/\s*[\(（]登録者数[^)）]*[\)）]\s*$/, "").replace(/^\s+|\s+$/g, "");
   }
 
