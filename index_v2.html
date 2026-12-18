@@ -337,7 +337,7 @@
   function validMD(m, d) { return m >= 1 && m <= 12 && d >= 1 && d <= 31; }
   // 月日の文脈語(日付・期日・曜日・発表/発売/開催などの直前直後)
   var RE_DATE_CTX_BEFORE = /(?:日付|期日|期限|締切|締め切り|発売日|公開日|開催日|発表日|予定日|リリース日|配信日|開始日|終了日|更新日|投稿日|〆|来週|再来週|今週|先週|来月|今月|先月|本日|今日|明日|明後日|昨日|当日|翌日|同日|米国時間|日本時間|現地時間|東部時間|太平洋時間|(?:^|[^A-Za-z])(?:date|dated|deadline|due|on|by|until|till|since|from|before|after|today|tomorrow|yesterday|starting|starts|ends|as of|effective|week of))[\s:：は]{0,3}$/i;
-  var RE_DATE_CTX_AFTER = /^(?:\s?[(（][月火水木金土日祝](?:曜日?)?[)）]|\s?[月火水木金土日]曜|(?:の|に|には|は)?(?:発表|発売|公開|開催|開始|リリース|実施|施行|配信|終了|締切|締め切り|期限|登場|開幕|予定|スタート|解禁|出荷|納期|時点|現在|以降|以前|まで|から|より|付け?(?:の|で)?)|(?:に|には|にも)(?!達|到|近|なる|なった|相当|匹敵|対し|比べ|とどま)|\s?(?:\(|（)\d|\s?(?:event|launch|release|keynote|conference|summit|meeting|webinar|deadline|sale|update|expo|show|day|ship|ships|starts?|ends?|opens?)(?![A-Za-z]))/i;
+  var RE_DATE_CTX_AFTER = /^(?:\s?[(（][月火水木金土日祝](?:曜日?)?[)）]|\s?[月火水木金土日]曜|(?:の|に|には|は)?(?:発表|発売|公開|開催|開始|リリース|実施|施行|配信|終了|締切|締め切り|期限|登場|開幕|予定|スタート|解禁|出荷|納期|時点|現在|以降|以前|まで|から|より|付け?(?:の|で)?)|\s\d{1,2}:\d{2}(?!\d)|(?:に|には|にも)(?!達|到|近|なる|なった|相当|匹敵|対し|比べ|とどま)|\s?(?:\(|（)\d|\s?(?:event|launch|release|keynote|conference|summit|meeting|webinar|deadline|sale|update|expo|show|day|ship|ships|starts?|ends?|opens?)(?![A-Za-z]))/i;
 
   function readNumbers(t) {
     // 桁区切りカンマ(1,200 -> 1200)。5桁以上で「万/億/兆」が続かないものは万・億の読み下しにする
@@ -1557,9 +1557,10 @@
   // 深さ depth で読む部分ごとの文の一覧。parts() と同じ並び・同じ条件。
   // [{part, segs:[{text(読む文), show(表示する文), kind, b(まとまり番号), bullet}]}]
   //   kind: title | lead | body | h1 | h2 | li | text   lead は「結論。」「主なポイント。」の呼びかけ(表示は見出しに任せる)
-  function segsOf(item, depth, pos) {
+  // intro: [S28] 題名の読み上げの頭に付ける一言(「つぎは、○○の記事です。」)。表示(show)は変えない。
+  function segsOf(item, depth, pos, intro) {
     item = item || {};
-    var key = [depth, pos || 0, item.title, item.summary, item.conclusion, item.points].join("\u0001");
+    var key = [depth, pos || 0, item.title, item.summary, item.conclusion, item.points, intro || ""].join("\u0001");
     if (segCache[key]) return segCache[key];
     var out = [], b = 0;
     function plain(part, html, lead) {
@@ -1569,7 +1570,7 @@
       out.push({ part: part, segs: segs });
     }
     var title = stripHtml(item.title);
-    out.push({ part: "title", segs: [{ text: (pos ? pos + "番。 " : "") + title, show: title, kind: "title", b: ++b, bullet: false }] });
+    out.push({ part: "title", segs: [{ text: (intro ? intro + " " : "") + (pos ? pos + "番。 " : "") + title, show: title, kind: "title", b: ++b, bullet: false }] });
     if (depth <= 3 && item.summary) plain("summary", item.summary, "");
     if (depth <= 2 && item.conclusion) plain("conclusion", item.conclusion, "結論。");
     if (depth <= 1 && item.points && stripHtml(item.points)) {
@@ -1683,18 +1684,23 @@
   // 見出しをまとめたカード(N の「ほかの話題」と、ショートの箱のカード)
   function isOthersItem(item) { return !!item && (item.channel === OTHERS_CHANNEL || item.channel === ST_CHANNEL); }
   function isShortBundleItem(item) { return !!item && item.channel === ST_CHANNEL; }
-  /** 箱の動画の一覧 [{vid, rep(代表か), text(・題名(チャンネル))}]。一覧の無いカードは []。 */
+  /** 箱の動画の一覧 [{vid, rep(代表か), text(・題名(チャンネル)), box([S28] 箱の名前。前の回の一覧には無い)}]。一覧の無いカードは []。 */
   function bundleMembers(item) {
     var out = [], m, pts = String((item && item.points) || "");
     if (pts.indexOf("nt-member") < 0) return out;
     MEMBER_RE.lastIndex = 0;
     while ((m = MEMBER_RE.exec(pts)) !== null) {
-      var v = /\sdata-vid="([A-Za-z0-9_-]{11})"/.exec(m[1]), r = /\sdata-rep="([01])"/.exec(m[1]);
-      if (v) out.push({ vid: v[1], rep: !!r && r[1] === "1", text: stripHtml(m[2]).replace(/^・/, "") });
+      var v = /\sdata-vid="([A-Za-z0-9_-]{11})"/.exec(m[1]), r = /\sdata-rep="([01])"/.exec(m[1]), bx = /\sdata-box="([^"]*)"/.exec(m[1]);
+      if (!v) continue;
+      var member = { vid: v[1], rep: !!r && r[1] === "1", text: stripHtml(m[2]).replace(/^・/, "") };
+      if (bx) member.box = stripHtml(bx[1]);
+      out.push(member);
     }
     return out;
   }
-  /** 束ねの見取り図。members: NT の一覧にある動画 {vid: 箱の名前}、withList: 一覧のある NT の時刻、oldOnly: 一覧の無い(S21 より前の)NT の時刻、
+  // 題名の【箱】。無ければ ""
+  function boxInTitle(item) { var m = /【([^】]+)】/.exec(stripHtml(item && item.title)); return m ? m[1] : ""; }
+  /** 束ねの見取り図。members: NT の一覧にある動画 {vid: {box: 箱の名前(分からなければ ""), stamp: NT の時刻, ord: 一覧の付いたカードの位置}}、withList: 一覧のある NT の時刻、oldOnly: 一覧の無い(S21 より前の)NT の時刻、
    *  first: いちばん古い NT の時刻(0 = NT が無い)。時刻は fileStamp。short: ST の一覧にある動画(N とは別。ST の無い回のショートは外さない)。 */
   function bundleIndex(cards) {
     var idx = { members: {}, withList: {}, oldOnly: {}, first: 0, short: {} }, seen = {}, i, c, st, ms, j, box;
@@ -1703,8 +1709,8 @@
       if (!c || !c.item || !isBundleFile(c.filename)) continue;
       if (ST_FILE_RE.test(c.filename)) {
         ms = bundleMembers(c.item);
-        box = /【([^】]+)】/.exec(stripHtml(c.item.title));
-        for (j = 0; j < ms.length; j++) idx.short[ms[j].vid] = box ? box[1] : "";
+        box = boxInTitle(c.item);
+        for (j = 0; j < ms.length; j++) idx.short[ms[j].vid] = box;
         continue;
       }
       st = fileStamp(c.filename);
@@ -1713,8 +1719,9 @@
       ms = bundleMembers(c.item);
       if (!ms.length) continue;
       idx.withList[st] = true;
-      box = /【([^】]+)】/.exec(stripHtml(c.item.title));
-      for (j = 0; j < ms.length; j++) idx.members[ms[j].vid] = box ? box[1] : "";
+      // [S28] 箱の名前は一覧の data-box。無い回は題名の【箱】(URL のある代表のカードに一覧が付いた回は、題名の【】は箱ではない)
+      box = c.item.url ? "" : boxInTitle(c.item);
+      for (j = 0; j < ms.length; j++) idx.members[ms[j].vid] = { box: ms[j].box || box, stamp: st, ord: c.iIdx };
     }
     for (st in seen) if (Object.prototype.hasOwnProperty.call(seen, st) && !idx.withList[st]) idx.oldOnly[st] = true;
     return idx;
@@ -1802,13 +1809,49 @@
     return keys;
   }
 
+  // ---- [S28] 地域(束ねの箱)の順と、地域が変わるときの一言 ----
+  var NT_FILE_RE = /^summary_NT_/;
+  /** そのカードの地域 {key(回と箱), box, say(一言を付けてよいカードか)}。地域が分からないカードは null。
+   *  N の題名カードと NT の代表は束ねの一覧から、NT のまとめ・ほかの話題(URL なし)は題名の【箱】から。 */
+  function areaOf(card, idx) {
+    var fn = card.filename || "", item = card.item || {}, box = "", say = true, vid, m;
+    if (TITLE_N_FILE_RE.test(fn) || (NT_FILE_RE.test(fn) && item.url)) {
+      vid = vidOf(item.url);
+      m = vid && Object.prototype.hasOwnProperty.call(idx.members, vid) ? idx.members[vid] : null;
+      box = m ? m.box : "";
+    } else if (NT_FILE_RE.test(fn)) {
+      box = boxInTitle(item);
+      say = false;
+    }
+    if (!box) return null;
+    if (stripHtml(item.title).indexOf("【" + box + "】") >= 0) say = false;     // 題名が箱の名前を読むので、重ねない
+    return { key: fileStamp(fn) + "|" + box, box: box, say: say };
+  }
+  /** 計画の項目に intro を付ける。最初の1枚と、1つ前の項目から「回か箱」が変わった1枚だけ。
+   *  計画を切り出して作り直したとき(流し読みから聴く)も、呼び直すと最初の1枚に付く。 */
+  function markIntros(session) {
+    var i, a, prev = "";
+    for (i = 0; i < session.length; i++) {
+      a = session[i].area;
+      session[i].intro = (a && a.say && (i === 0 || a.key !== prev)) ? "つぎは、" + a.box + "の記事です。" : "";
+      prev = a ? a.key : "";
+    }
+    return session;
+  }
+
   // 読む順。order: "score"(点数の高い順・★は先頭・サマリーをまたぐ) | "newest"(サマリーごと・新しい順) | "oldest"(古い順)
   //   | "series"([S24] 資料タブの続きから聴く。名前の順 → カードの位置。★と点は見ない)
   // cards: [{filename, iIdx, item, key, category}]。元の配列は変えない。anchorCards: シリーズの時刻を数える範囲(無ければ cards)。
-  function sortCards(cards, order, anchorCards) {
+  // boxIndex: [S28] N に絞って聴くときだけ渡す bundleIndex。N の題名カードを「回 → 地域の順 → 今までの並び」にする。
+  function sortCards(cards, order, anchorCards, boxIndex) {
     var arr = [], i, keys = fileKeys(cards, anchorCards);
     for (i = 0; i < cards.length; i++) arr.push({ c: cards[i], n: i, k: keys[cards[i].filename || ""] });
     function byName(a, b) { return compareParts(a.k.parts, b.k.parts) || compareText(a.k.name, b.k.name); }
+    // 箱の位置。束ねの一覧に無い N(束ねが失敗した回など)は、その回の最後
+    function areaOrd(card) {
+      var vid = vidOf(card.item && card.item.url);
+      return vid && Object.prototype.hasOwnProperty.call(boxIndex.members, vid) ? boxIndex.members[vid].ord : Infinity;
+    }
     arr.sort(function (a, b) {
       var x = a.c, y = b.c, d;
       // [S15] N の話題の束ね(summary_NT_)は、どの順でも先に聴く
@@ -1820,6 +1863,13 @@
         if (order === "oldest") d = -d;
         if (!d && x.filename !== y.filename) d = x.filename < y.filename ? -1 : 1;
         return d || (x.iIdx - y.iIdx) || (a.n - b.n);
+      }
+      // [S28] N に絞ったとき: 回ごとに、地域(箱)の順
+      if (boxIndex && TITLE_N_FILE_RE.test(x.filename || "") && TITLE_N_FILE_RE.test(y.filename || "")) {
+        d = (b.k.stamp - a.k.stamp) * (order === "oldest" ? -1 : 1);
+        if (d) return d;
+        var ox = areaOrd(x), oy = areaOrd(y);
+        if (ox !== oy) return ox < oy ? -1 : 1;
       }
       if (order === "score") {
         d = (isStarred(y.item) ? 1 : 0) - (isStarred(x.item) ? 1 : 0);
@@ -1852,8 +1902,9 @@
 
   // 聴く計画。
   // opts: {order, limitSec, rate, listenDepth, isRead(card)->bool, checkedFiles{filename:bool}, skipKeys{key:true}, includeTitleN,
-  //        keepTitle(card)->bool([S21] 束ねに入れず1枚ずつ聴く題名カード: ⚡・🖥・「残す」)}
-  // 戻り値: {session:[{card, depth, key, name, why, sec}], sec, total, rest}
+  //        keepTitle(card)->bool([S21] 束ねに入れず1枚ずつ聴く題名カード: ⚡・🖥・「残す」)、
+  //        boxIndex([S28] N に絞るときの bundleIndex(全カード)。地域の順に並べる)}
+  // 戻り値: {session:[{card, depth, key, name, why, sec, area, intro}], sec, total, rest}
   //   session = 今回の15分ぶん(最低1件)。total = 対象の未読の件数。rest = 今回に入らなかった件数。
   function plan(cards, opts) {
     opts = opts || {};
@@ -1863,26 +1914,27 @@
     var pool = [], i;
     // [S21] N の題名カードは、束ね(NT)の箱の一覧にあれば外す(dropByBundle)。「束ねずに題名カードで聴く」(includeTitleN)のときは
     // 外さず、代わりに束ねの「ほかの話題」のカードを外す(同じ見出しを2回聴かない)
-    var byTitle = opts.includeTitleN === true, bidx = byTitle ? null : bundleIndex(cards);
+    var byTitle = opts.includeTitleN === true, bidx = opts.boxIndex || bundleIndex(cards);
     for (i = 0; i < cards.length; i++) {
       var c = cards[i];
       if (!c || !c.item || c.item.is_error) continue;
       if (checked[c.filename] === false) continue;
       if (skip[c.key]) continue;
-      if (bidx && (TITLE_N_FILE_RE.test(c.filename || "") || TITLE_SHORT_FILE_RE.test(c.filename || "")) && dropByBundle(c, bidx, opts.keepTitle)) continue;
+      if (!byTitle && (TITLE_N_FILE_RE.test(c.filename || "") || TITLE_SHORT_FILE_RE.test(c.filename || "")) && dropByBundle(c, bidx, opts.keepTitle)) continue;
       if (byTitle && isBundleFile(c.filename) && isOthersItem(c.item)) continue;
       if (opts.isRead && opts.isRead(c)) continue;
       pool.push(c);
     }
-    var ordered = sortCards(pool, opts.order || "score", cards);     // [S24] シリーズの時刻は、除く前の全カードで数える
+    var ordered = sortCards(pool, opts.order || "score", cards, opts.boxIndex);     // [S24] シリーズの時刻は、除く前の全カードで数える
     var session = [], sec = 0;
     for (i = 0; i < ordered.length; i++) {
       var a = autoDepth(opts.listenDepth, ordered[i].item, ordered[i].category);
       var s = estimateSec(ordered[i].item, a.depth, opts.rate);
       if (session.length > 0 && sec + s > limit) break;
-      session.push({ card: ordered[i], depth: a.depth, key: a.key, name: a.name, why: a.why, sec: s });
+      session.push({ card: ordered[i], depth: a.depth, key: a.key, name: a.name, why: a.why, sec: s, area: areaOf(ordered[i], bidx) });
       sec += s;
     }
+    markIntros(session);
     return { session: session, sec: sec, total: ordered.length, rest: ordered.length - session.length };
   }
 
@@ -2012,7 +2064,7 @@
     isTitleCard: isTitleCard, needsVideoSummary: needsVideoSummary, buildVideoPrompt: buildVideoPrompt, isStarred: isStarred,
     DEPTHS: DEPTHS, LIMIT_SEC: LIMIT_SEC, CHARS_PER_SEC: CHARS_PER_SEC,
     byDepth: byDepth, byKey: byKey, stripHtml: stripHtml, plainBlocks: plainBlocks, splitSentences: splitSentences, pointBlocks: pointBlocks, segsOf: segsOf, parts: parts, estimateSec: estimateSec,
-    minutesLabel: minutesLabel, durLabel: durLabel, perDepth: perDepth, autoDepth: autoDepth, sortCards: sortCards, plan: plan, fileStamp: fileStamp,
+    minutesLabel: minutesLabel, durLabel: durLabel, perDepth: perDepth, autoDepth: autoDepth, sortCards: sortCards, plan: plan, markIntros: markIntros, fileStamp: fileStamp,
     naturalCompare: naturalCompare, sortName: sortName, isCustomFile: isCustomFile, seriesName: seriesName, isNumberedCustom: isNumberedCustom,
     isBundleFile: isBundleFile, isOthersItem: isOthersItem, isShortBundleItem: isShortBundleItem, bundleMembers: bundleMembers, bundleIndex: bundleIndex, dropByBundle: dropByBundle,
     OTHERS_CHANNEL: OTHERS_CHANNEL
@@ -2090,7 +2142,7 @@
 
     // 部分ごとの文の一覧(表示も同じものを使う)。listen が文に分けられないとき(古い差し替え)は、部分ぜんぶを1文とする。
     function segsFor(e) {
-      if (listen.segsOf) return listen.segsOf(e.card.item, depthOf(e).depth, st.i + 1);
+      if (listen.segsOf) return listen.segsOf(e.card.item, depthOf(e).depth, st.i + 1, e.intro);      // intro: 地域の変わり目の一言
       var ps = partsFor(e), out = [], k;
       for (k = 0; k < ps.length; k++) out.push({ part: ps[k].part, segs: [{ text: ps[k].text, show: ps[k].text, kind: "body", b: k + 1, bullet: false }] });
       return out;
@@ -3058,6 +3110,8 @@
       // [S15] N の題名カードは、束ね(NT)があるときは既定で聴かない。設定 ymBetaTitleN=1、または N に絞って聴くときは聴く
       includeTitleN: lsGet("ymBetaTitleN") === "1" || (ctx.focusType && ctx.focusType.toUpperCase() === "N"),
       keepTitle: function (c) { return keepTitle(ctx, c); },
+      // [S28] N に絞って聴くときは、束ね(NT は絞った中に入らないので全カードから)の地域の順に並べる
+      boxIndex: (!ctx.focusSeries && ctx.focusType && ctx.focusType.toUpperCase() === "N") ? W.YMListen.bundleIndex(ctx.cards) : null,
       isRead: function (c) { return isReadCard(ctx, c); }
     });
   }
@@ -5215,6 +5269,7 @@
   }
 
   function startListening(ctx, plan) {
+    W.YMListen.markIntros(plan.session);     // [S28] 流し読みから切り出した計画も、最初の1枚に地域の一言を付ける
     stopCompass(ctx);
     if (ctx.player) ctx.player.destroy();
     ctx.sessionRead = 0; ctx.sessionUp = 0; ctx.sessionDown = 0; ctx.sessionPlan = plan; ctx.metaKey = ""; ctx.fullKey = ""; ctx.boxReads = []; ctx.bulkRead = null;
