@@ -1003,6 +1003,31 @@
 
   function itemChannelKey(item) { return item ? channelKey(item.channel, isTitleOnly(item)) : ""; }
 
+  // ---------- 同じチャンネルを続けて並べる(T02 S26)。対象は V・S・A・M・B だけ。表示の順だけを変え、データの並び(iIdx)は変えない ----------
+  var GROUP_CATEGORIES = { V: true, S: true, A: true, M: true, B: true };
+
+  /** 束ねのキー(区分＋チャンネルの照合キー)。対象外(ほかの区分・要約の失敗・チャンネル名が無い・Unknown)は ""。 */
+  function channelGroupKey(category, item) {
+    var cat = String(category || "").toUpperCase();
+    if (!Object.prototype.hasOwnProperty.call(GROUP_CATEGORIES, cat) || !item || item.is_error) return "";
+    var ch = itemChannelKey(item);
+    return ch && ch.toLowerCase() !== "unknown" ? cat + "\n" + ch : "";
+  }
+
+  /** 安定した束ね: keyOf が同じ要素を、最初に出た位置へ寄せる。寄せた中の順と、キーの無い要素("")の順は変えない。 */
+  function groupStable(list, keyOf) {
+    var groups = [], seen = {}, out = [], i, j, k;
+    for (i = 0; i < list.length; i++) {
+      k = keyOf(list[i]);
+      if (!k) { groups.push([list[i]]); continue; }
+      k = "k:" + k;
+      if (!Object.prototype.hasOwnProperty.call(seen, k)) { seen[k] = []; groups.push(seen[k]); }
+      seen[k].push(list[i]);
+    }
+    for (i = 0; i < groups.length; i++) for (j = 0; j < groups[i].length; j++) out.push(groups[i][j]);
+    return out;
+  }
+
   function clampLevel(n) { return Math.max(-LEVEL_MAX, Math.min(LEVEL_MAX, n)); }
 
   /** level: いまの段。prev: そのカードの直前の向き('up'|'down'|なし)。dir: 今回の向き。同じ向きの押し直しは数えない。 */
@@ -1367,7 +1392,7 @@
     pickBatch: pickBatch, buildRow: buildRow, createClient: createClient,
     thumbRating: thumbRating, buildFeedbackRow: buildFeedbackRow, createFeedbackClient: createFeedbackClient,
     LEVEL_MAX: LEVEL_MAX, LEVEL_LOCAL_KEY: LEVEL_LOCAL_KEY, isTitleOnly: isTitleOnly, channelKey: channelKey,
-    itemChannelKey: itemChannelKey, stepLevel: stepLevel, shownScore: shownScore,
+    itemChannelKey: itemChannelKey, channelGroupKey: channelGroupKey, groupStable: groupStable, stepLevel: stepLevel, shownScore: shownScore,
     createLevelStore: createLevelStore, levelMessage: levelMessage, pointOf: pointOf, applyLevels: applyLevels, initLevels: initLevels,
     FEEDBACK_TABLE: FEEDBACK_TABLE, FEEDBACK_QUEUE_KEY: FEEDBACK_QUEUE_KEY,
     createTtsDictClient: createTtsDictClient, TTS_DICT_TABLE: TTS_DICT_TABLE,
@@ -1387,10 +1412,12 @@
  * 古いiOS Safariで構文エラーになる記法(アロー関数・let/const・?.・??・replaceAll・後読み)は使わない。
  */
 (function (root, factory) {
-  var api = factory();
-  if (typeof module === "object" && module && module.exports) module.exports = api;
+  var node = typeof module === "object" && module && module.exports;
+  // labels.js(チャンネルの照合キーと束ね)。画面では先に埋め込まれる YtLabels を使う。
+  var api = factory(node ? require("./labels.js") : root.YtLabels);
+  if (node) module.exports = api;
   else root.YMListen = api;
-})(typeof self !== "undefined" ? self : this, function () {
+})(typeof self !== "undefined" ? self : this, function (Labels) {
   "use strict";
 
   // UIの並び順(浅い→深い)。depth は ListenDepth の深さ番号。
@@ -1818,6 +1845,8 @@
     });
     var out = [];
     for (i = 0; i < arr.length; i++) out.push(arr[i].c);
+    // [T02 S26] V・S・A・M・B は、同じ区分の同じチャンネルを、並べた中で最初に出た位置へ寄せる(回をまたぐ)
+    if (Labels && Labels.groupStable) out = Labels.groupStable(out, function (c) { return Labels.channelGroupKey(c.category, c.item); });
     return out;
   }
 
@@ -2626,9 +2655,9 @@
   ];
   var RATES = [1.0, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0, 3.0];
   var ORDERS = [
-    ["score", "点数の高い順", "サマリーをまたいで、★付きを先頭に、AIの点が高いものから。"],
-    ["newest", "サマリーごと・新しい順", "新しいサマリーから。サマリーの中は点の高い順(点が同じなら並んでいる順)。"],
-    ["oldest", "サマリーごと・古い順", "古いサマリーから。サマリーの中は点の高い順(点が同じなら並んでいる順)。"]
+    ["score", "点数の高い順", "サマリーをまたいで、★付きを先頭に、AIの点が高いものから。V・S・A・M・Bは同じチャンネルを続けて聴きます。"],
+    ["newest", "サマリーごと・新しい順", "新しいサマリーから。サマリーの中は点の高い順(点が同じなら並んでいる順)。V・S・A・M・Bは同じチャンネルを続けて聴きます。"],
+    ["oldest", "サマリーごと・古い順", "古いサマリーから。サマリーの中は点の高い順(点が同じなら並んでいる順)。V・S・A・M・Bは同じチャンネルを続けて聴きます。"]
   ];
   // 定時の更新(ホームの「次は…」の表示用)。時刻を変えたらここも変える。
   var CHAIN_TIMES = ["05:00", "11:30", "20:00"];
