@@ -1811,10 +1811,28 @@
 
   // ---- [S28] 地域(束ねの箱)の順と、地域が変わるときの一言 ----
   var NT_FILE_RE = /^summary_NT_/;
+  // ---- [T01 S18] 大前ライブ: 大項目の一言と、聴かないカード ----
+  // rss-organizer の ohmae_tab 1.2.0 が書く分類欄「大項目｜点」(例 米国｜91点)。並びは rss-organizer が書いた順(大項目 → 点)のまま。
+  // 古い形(分野｜テーマ｜点、見出しカードの分野名)は合わないので一言なし。
+  var OHMAE_FILE_RE = /^summary_CU-大前ライブ_/, OHMAE_AREA_RE = /^([^｜]+)｜(\d+)点$/;
+  // 聴く計画にも未読の数にも入れない大前のカード(外れた記事の一覧・未採点・選別の記録)。分類欄の言葉は ohmae_tab の定数と同じ。
+  var OHMAE_SKIP_CATEGORIES = { "外れた記事": true, "未採点": true, "選別の記録": true };
+  function isListenable(card) {
+    if (!card || !OHMAE_FILE_RE.test(card.filename || "")) return true;
+    var cat = String((card.item && card.item.category) || "").trim();
+    return !Object.prototype.hasOwnProperty.call(OHMAE_SKIP_CATEGORIES, cat);
+  }
+  function ohmaeAreaOf(card) {
+    var fn = card.filename || "", m = OHMAE_AREA_RE.exec(String((card.item && card.item.category) || "").trim());
+    if (!OHMAE_FILE_RE.test(fn) || !m) return null;
+    return { key: "O|" + fileStamp(fn) + "|" + m[1], box: m[1], say: m[1] !== "その他",
+             text: "つぎは、" + m[1] + "に関連するニュースです。" };
+  }
   /** そのカードの地域 {key(回と箱), box, say(一言を付けてよいカードか)}。地域が分からないカードは null。
    *  N の題名カードと NT の代表は束ねの一覧から、NT のまとめ・ほかの話題(URL なし)は題名の【箱】から。 */
   function areaOf(card, idx) {
     var fn = card.filename || "", item = card.item || {}, box = "", say = true, vid, m;
+    if (OHMAE_FILE_RE.test(fn)) return ohmaeAreaOf(card);
     if (TITLE_N_FILE_RE.test(fn) || (NT_FILE_RE.test(fn) && item.url)) {
       vid = vidOf(item.url);
       m = vid && Object.prototype.hasOwnProperty.call(idx.members, vid) ? idx.members[vid] : null;
@@ -1833,7 +1851,7 @@
     var i, a, prev = "";
     for (i = 0; i < session.length; i++) {
       a = session[i].area;
-      session[i].intro = (a && a.say && (i === 0 || a.key !== prev)) ? "つぎは、" + a.box + "の記事です。" : "";
+      session[i].intro = (a && a.say && (i === 0 || a.key !== prev)) ? (a.text || "つぎは、" + a.box + "の記事です。") : "";
       prev = a ? a.key : "";
     }
     return session;
@@ -1922,6 +1940,7 @@
       if (skip[c.key]) continue;
       if (!byTitle && (TITLE_N_FILE_RE.test(c.filename || "") || TITLE_SHORT_FILE_RE.test(c.filename || "")) && dropByBundle(c, bidx, opts.keepTitle)) continue;
       if (byTitle && isBundleFile(c.filename) && isOthersItem(c.item)) continue;
+      if (!isListenable(c)) continue;                              // [T01 S18] 大前の一覧・未採点・選別の記録
       if (opts.isRead && opts.isRead(c)) continue;
       pool.push(c);
     }
@@ -2064,7 +2083,7 @@
     isTitleCard: isTitleCard, needsVideoSummary: needsVideoSummary, buildVideoPrompt: buildVideoPrompt, isStarred: isStarred,
     DEPTHS: DEPTHS, LIMIT_SEC: LIMIT_SEC, CHARS_PER_SEC: CHARS_PER_SEC,
     byDepth: byDepth, byKey: byKey, stripHtml: stripHtml, plainBlocks: plainBlocks, splitSentences: splitSentences, pointBlocks: pointBlocks, segsOf: segsOf, parts: parts, estimateSec: estimateSec,
-    minutesLabel: minutesLabel, durLabel: durLabel, perDepth: perDepth, autoDepth: autoDepth, sortCards: sortCards, plan: plan, markIntros: markIntros, fileStamp: fileStamp,
+    minutesLabel: minutesLabel, durLabel: durLabel, perDepth: perDepth, autoDepth: autoDepth, sortCards: sortCards, plan: plan, markIntros: markIntros, isListenable: isListenable, fileStamp: fileStamp,
     naturalCompare: naturalCompare, sortName: sortName, isCustomFile: isCustomFile, seriesName: seriesName, isNumberedCustom: isNumberedCustom,
     isBundleFile: isBundleFile, isOthersItem: isOthersItem, isShortBundleItem: isShortBundleItem, bundleMembers: bundleMembers, bundleIndex: bundleIndex, dropByBundle: dropByBundle,
     OTHERS_CHANNEL: OTHERS_CHANNEL
@@ -3027,7 +3046,8 @@
     return ctx;
   }
 
-  function isReadCard(ctx, c) { return W.YMBeta.isRead(ctx.read, c.item, c.filename, c.iIdx); }
+  // [T01 S18] 大前の一覧・未採点・選別の記録は聴かないので、既読として扱う(未読の数・計画・一括既読に入れない)
+  function isReadCard(ctx, c) { return !W.YMListen.isListenable(c) || W.YMBeta.isRead(ctx.read, c.item, c.filename, c.iIdx); }
 
   // 聴くサマリーのチェック: beta で決めたものが先。無ければ旧UIのチェック(外してあるものは外れたまま)。
   // [S21] 保持中のサマリーは、自分で決めていなければ聴かない(チェックを入れれば聴ける)。
