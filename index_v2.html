@@ -1817,7 +1817,9 @@
   var OHMAE_FILE_RE = /^summary_CU-大前ライブ_/, OHMAE_AREA_RE = /^([^｜]+)｜(\d+)点$/;
   // 聴く計画にも未読の数にも入れない大前のカード(外れた記事の一覧・未採点・選別の記録)。分類欄の言葉は ohmae_tab の定数と同じ。
   var OHMAE_SKIP_CATEGORIES = { "外れた記事": true, "未採点": true, "選別の記録": true };
+  // [T01 S20] RSS の題名の一覧(list_only。印を付けるのは統合の parse_rss_card)も聴かない。
   function isListenable(card) {
+    if (card && card.item && card.item.list_only === true) return false;
     if (!card || !OHMAE_FILE_RE.test(card.filename || "")) return true;
     var cat = String((card.item && card.item.category) || "").trim();
     return !Object.prototype.hasOwnProperty.call(OHMAE_SKIP_CATEGORIES, cat);
@@ -1828,11 +1830,20 @@
     return { key: "O|" + fileStamp(fn) + "|" + m[1], box: m[1], say: m[1] !== "その他",
              text: "つぎは、" + m[1] + "に関連するニュースです。" };
   }
+  // ---- [T01 S20] RSS: 話題の箱の一言。箱の名前と順は rss-organizer が決め、書かれた順のまま聴く ----
+  var RSS_FILE_RE = /^summary_RSS_/;
+  function boxOfRss(card) { return RSS_FILE_RE.test(card.filename || "") ? String((card.item && card.item.topic_box) || "").trim() : ""; }
+  function rssAreaOf(card) {
+    var box = boxOfRss(card);
+    if (!box) return null;
+    return { key: "R|" + fileStamp(card.filename) + "|" + box, box: box, say: box !== "その他", text: "つぎは、" + box + "に関連する記事です。" };
+  }
   /** そのカードの地域 {key(回と箱), box, say(一言を付けてよいカードか)}。地域が分からないカードは null。
    *  N の題名カードと NT の代表は束ねの一覧から、NT のまとめ・ほかの話題(URL なし)は題名の【箱】から。 */
   function areaOf(card, idx) {
     var fn = card.filename || "", item = card.item || {}, box = "", say = true, vid, m;
     if (OHMAE_FILE_RE.test(fn)) return ohmaeAreaOf(card);
+    if (RSS_FILE_RE.test(fn)) return rssAreaOf(card);
     if (TITLE_N_FILE_RE.test(fn) || (NT_FILE_RE.test(fn) && item.url)) {
       vid = vidOf(item.url);
       m = vid && Object.prototype.hasOwnProperty.call(idx.members, vid) ? idx.members[vid] : null;
@@ -1862,7 +1873,9 @@
   // cards: [{filename, iIdx, item, key, category}]。元の配列は変えない。anchorCards: シリーズの時刻を数える範囲(無ければ cards)。
   // boxIndex: [S28] N に絞って聴くときだけ渡す bundleIndex。N の題名カードを「回 → 地域の順 → 今までの並び」にする。
   function sortCards(cards, order, anchorCards, boxIndex) {
-    var arr = [], i, keys = fileKeys(cards, anchorCards);
+    var arr = [], i, keys = fileKeys(cards, anchorCards), boxed = {}, all = anchorCards || cards;
+    // [T01 S20] 箱つきの RSS の回か。カードごとに見ると比べ方が輪になる(箱あり・箱なしの混在)ので、必ずファイル単位で決める
+    for (i = 0; i < all.length; i++) if (boxOfRss(all[i])) boxed[all[i].filename] = true;
     for (i = 0; i < cards.length; i++) arr.push({ c: cards[i], n: i, k: keys[cards[i].filename || ""] });
     function byName(a, b) { return compareParts(a.k.parts, b.k.parts) || compareText(a.k.name, b.k.name); }
     // 箱の位置。束ねの一覧に無い N(束ねが失敗した回など)は、その回の最後
@@ -1904,6 +1917,8 @@
         if (d) return d;
         d = byName(a, b) || ((b.k.stamp - a.k.stamp) * (order === "oldest" ? -1 : 1));
         if (d) return d;
+        // [T01 S20] 箱つきの RSS の回の中は、書かれた順(箱 → 点)
+        if (x.filename === y.filename && boxed[x.filename]) return (x.iIdx - y.iIdx) || (a.n - b.n);
         // 同じサマリーの中は、AIの点が高い順(点の無いものは0点扱いで後ろ)。同点は並んでいる順。
         d = scoreOf(y.item) - scoreOf(x.item);
         if (d) return d;
@@ -1940,7 +1955,7 @@
       if (skip[c.key]) continue;
       if (!byTitle && (TITLE_N_FILE_RE.test(c.filename || "") || TITLE_SHORT_FILE_RE.test(c.filename || "")) && dropByBundle(c, bidx, opts.keepTitle)) continue;
       if (byTitle && isBundleFile(c.filename) && isOthersItem(c.item)) continue;
-      if (!isListenable(c)) continue;                              // [T01 S18] 大前の一覧・未採点・選別の記録
+      if (!isListenable(c)) continue;                              // [T01 S18] 大前の一覧・未採点・選別の記録、[T01 S20] RSS の題名の一覧
       if (opts.isRead && opts.isRead(c)) continue;
       pool.push(c);
     }
@@ -1950,7 +1965,9 @@
       var a = autoDepth(opts.listenDepth, ordered[i].item, ordered[i].category);
       var s = estimateSec(ordered[i].item, a.depth, opts.rate);
       if (session.length > 0 && sec + s > limit) break;
-      session.push({ card: ordered[i], depth: a.depth, key: a.key, name: a.name, why: a.why, sec: s, area: areaOf(ordered[i], bidx) });
+      // [T01 S20] 点数の高い順では RSS の箱が散って毎回言うことになるので、RSS には一言を付けない
+      var ar = ((opts.order || "score") === "score" && RSS_FILE_RE.test(ordered[i].filename || "")) ? null : areaOf(ordered[i], bidx);
+      session.push({ card: ordered[i], depth: a.depth, key: a.key, name: a.name, why: a.why, sec: s, area: ar });
       sec += s;
     }
     markIntros(session);
@@ -2870,6 +2887,29 @@
     return c.replace(/\s*[\(（]登録者数[^)）]*[\)）]\s*$/, "").replace(/^\s+|\s+$/g, "");
   }
 
+  // [T01 S20] 大前ライブのカードだけ: 点(0〜100点の rss_judge。1〜5の点とは別の物差しなので「91点」と書く)と、
+  // 「記事 12/23 22:52・要約 12/24 朝」。前に作ったカードは公開日時を持たないので、要約の回だけ出す。
+  function isOhmae(card) { return /^summary_CU-大前ライブ_/.test((card && card.filename) || ""); }
+  function judgeLabel(card) {
+    var j = isOhmae(card) && card.item ? card.item.rss_judge : null;
+    return typeof j === "number" ? j + "点" : "";
+  }
+  function whenLabel(card) {
+    if (!isOhmae(card)) return "";
+    var p = String((card.item && card.item.published) || ""), m = /^\d{4}\/(\d\d)\/(\d\d) (\d\d:\d\d)$/.exec(p);
+    var h = W.YMBeta.fileHeading({ filename: card.filename });
+    return (m ? "記事 " + Number(m[1]) + "/" + Number(m[2]) + " " + m[3] + "・" : (p ? "記事 " + p + "・" : "")) + "要約 " + h;
+  }
+  function joinDot(a) { return a.filter(function (x) { return !!x; }).join("・"); }
+  // 点の札: AIの点(1〜5)があればそれ、無ければ大前の点。
+  function paintBadges(ui, card) {
+    var it = card.item, sc = pointOf(it), j = sc === null ? judgeLabel(card) : "";
+    ui.score.textContent = sc === null ? j : String(sc);
+    ui.score.className = "score" + (sc === null ? "" : " s" + sc);
+    ui.score.style.display = (sc === null && !j) ? "none" : "";
+    ui.chan.textContent = joinDot([channelName(it), it.duration, whenLabel(card)]);
+  }
+
   // カードの出どころのサマリー名(例: 「RSS 10/29 朝」)
   function fileHeadingOf(ctx, filename) {
     var i, d = ctx.data.ALL_DATA;
@@ -3046,7 +3086,7 @@
     return ctx;
   }
 
-  // [T01 S18] 大前の一覧・未採点・選別の記録は聴かないので、既読として扱う(未読の数・計画・一括既読に入れない)
+  // [T01 S18] 大前の一覧・未採点・選別の記録と、[T01 S20] RSS の題名の一覧は聴かないので、既読として扱う(未読の数・計画・一括既読に入れない)
   function isReadCard(ctx, c) { return !W.YMListen.isListenable(c) || W.YMBeta.isRead(ctx.read, c.item, c.filename, c.iIdx); }
 
   // 聴くサマリーのチェック: beta で決めたものが先。無ければ旧UIのチェック(外してあるものは外れたまま)。
@@ -3124,6 +3164,8 @@
         if (kept[ctx.cards[i].filename]) continue;
         if (typeOfFile(ctx.cards[i].filename).toLowerCase() === ctx.focusType.toLowerCase()) cards.push(ctx.cards[i]);
       }
+      // [T01 S20] RSS に絞ったときは、点数の高い順にすると話題の箱が散るので、新しい回から・箱の順で聴く
+      if (ctx.focusType.toUpperCase() === "RSS" && order === "score") order = "newest";
     }
     return W.YMListen.plan(cards, {
       order: order, listenDepth: W.ListenDepth, rate: ctx.rate, checkedFiles: checked, limitSec: all ? Infinity : undefined,
@@ -3675,7 +3717,7 @@
     for (i = 0; i < ctx.data.ALL_DATA.length; i++) map[ctx.data.ALL_DATA[i].filename] = { file: ctx.data.ALL_DATA[i], total: 0, unread: 0 };
     for (i = 0; i < ctx.cards.length; i++) {
       var s = map[ctx.cards[i].filename];
-      if (!s) continue;
+      if (!s || !W.YMListen.isListenable(ctx.cards[i])) continue;      // [T01 S20] 聴かないカードは合計にも入れない
       s.total++;
       if (!isReadCard(ctx, ctx.cards[i])) s.unread++;
     }
@@ -4352,7 +4394,8 @@
     all = W.YMListen.segsOf(it, 1, st.i + 1);       // 深さによらず、ある部分はすべて出す
     var t = el(doc, "h2", "sec s", W.YMListen.stripHtml(it.title)); t.setAttribute("data-part", "title"); t.setAttribute("data-seg", "0");
     sh.appendChild(t);
-    if (channelName(it)) sh.appendChild(el(doc, "div", "chan", channelName(it)));
+    var src = joinDot([channelName(it), judgeLabel(e.card), whenLabel(e.card)]);
+    if (src) sh.appendChild(el(doc, "div", "chan", src));
     for (i = 0; i < all.length; i++) {
       var pt = all[i];
       if (pt.part === "title") continue;
@@ -4595,11 +4638,7 @@
     ui.card.className = "card" + (isStarred(it) ? " star" : "");
     if (it.thumbnail) { if (ui.thumb.getAttribute("src") !== it.thumbnail) ui.thumb.src = it.thumbnail; ui.thumb.style.display = ""; }
     else ui.thumb.style.display = "none";
-    var sc = pointOf(it);
-    ui.score.textContent = sc === null ? "" : String(sc);
-    ui.score.className = "score" + (sc === null ? "" : " s" + sc);
-    ui.score.style.display = sc === null ? "none" : "";
-    ui.chan.textContent = channelName(it) + (it.duration ? (channelName(it) ? "・" : "") + it.duration : "");
+    paintBadges(ui, e.card);
     ui.title.textContent = W.YMListen.stripHtml(it.title);
     var pn = { title: "題名", summary: "要旨", conclusion: "結論", points: "主なポイント" };
     var fh = fileHeadingOf(ctx, e.card.filename);
@@ -5199,7 +5238,7 @@
     if (it.thumbnail) { if (im.getAttribute("src") !== it.thumbnail) im.src = it.thumbnail; im.style.visibility = ""; } else { im.removeAttribute("src"); im.style.visibility = "hidden"; }
     x.firstChild.textContent = W.YMListen.stripHtml(it.title);
     var sc = pointOf(it);
-    x.lastChild.textContent = (channelName(it) || "") + (sc === null ? "" : ((channelName(it) ? "・" : "") + sc));
+    x.lastChild.textContent = joinDot([channelName(it), sc === null ? judgeLabel(e.card) : String(sc)]);
   }
 
   // 文の枠を、ちょうど整数行の高さにそろえる(最後の行が中途半端に切れない)。カードの高さは変えない。
@@ -5217,11 +5256,7 @@
     ui.card.className = "card skcard" + (isStarred(it) ? " star" : "");
     if (it.thumbnail) { if (ui.thumb.getAttribute("src") !== it.thumbnail) ui.thumb.src = it.thumbnail; ui.thumb.style.display = ""; }
     else ui.thumb.style.display = "none";
-    var sc = pointOf(it);
-    ui.score.textContent = sc === null ? "" : String(sc);
-    ui.score.className = "score" + (sc === null ? "" : " s" + sc);
-    ui.score.style.display = sc === null ? "none" : "";
-    ui.chan.textContent = channelName(it) + (it.duration ? (channelName(it) ? "・" : "") + it.duration : "");
+    paintBadges(ui, e.card);
     ui.title.textContent = W.YMListen.stripHtml(it.title);
     ui.ptext.textContent = skimText(it); ui.ptext.scrollTop = 0;
     skimFit(ui);
