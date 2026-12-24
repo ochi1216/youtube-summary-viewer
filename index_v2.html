@@ -5165,6 +5165,9 @@
     ctx.skim = { entries: entries, idx: 0, secs: skimSecsPref(), left: 0, paused: false, last: Date.now(), timer: null, keys: [], pairs: [], seen: {}, ui: null };
     renderSkim(ctx);
     showSkimCard(ctx, 0);
+    // [20261224] 聴いていたカードが束ねの箱の最後のカードなら、聴き終えたときと同じく箱の題名カードも既読にする。
+    // しないと、そのカードは既読で二度と流れず、箱の題名カードが未読のまま残り続ける。
+    if (cur) boxReadWithToast(ctx, cur);
     ctx.skim.timer = W.setInterval(function () { skimTick(ctx); }, 100);
   }
 
