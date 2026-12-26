@@ -1838,6 +1838,17 @@
     if (!box) return null;
     return { key: "R|" + fileStamp(card.filename) + "|" + box, box: box, say: box !== "その他", text: "つぎは、" + box + "に関連する記事です。" };
   }
+  // ---- [T01 S22] 開いたカードの帯に出す話題: RSS は箱、大前は大項目。持たないカード(前の形・一覧・外れた記事)は null ----
+  // [T02 S30] NT は地域の箱(areaOf。代表は束ねの一覧 idx、まとめ・ほかの話題は題名の【箱】)、ST は題名の【箱】。
+  function topicOf(card, idx) {
+    var box = boxOfRss(card), fn = card.filename || "", a;
+    if (box) return { kind: "rss", name: box };
+    a = ohmaeAreaOf(card);
+    if (a) return { kind: "ohmae", name: a.box };
+    if (ST_FILE_RE.test(fn)) { box = boxInTitle(card.item); return box ? { kind: "st", name: box } : null; }
+    a = idx && NT_FILE_RE.test(fn) ? areaOf(card, idx) : null;
+    return a ? { kind: "nt", name: a.box } : null;
+  }
   /** そのカードの地域 {key(回と箱), box, say(一言を付けてよいカードか)}。地域が分からないカードは null。
    *  N の題名カードと NT の代表は束ねの一覧から、NT のまとめ・ほかの話題(URL なし)は題名の【箱】から。 */
   function areaOf(card, idx) {
@@ -2100,7 +2111,7 @@
     isTitleCard: isTitleCard, needsVideoSummary: needsVideoSummary, buildVideoPrompt: buildVideoPrompt, isStarred: isStarred,
     DEPTHS: DEPTHS, LIMIT_SEC: LIMIT_SEC, CHARS_PER_SEC: CHARS_PER_SEC,
     byDepth: byDepth, byKey: byKey, stripHtml: stripHtml, plainBlocks: plainBlocks, splitSentences: splitSentences, pointBlocks: pointBlocks, segsOf: segsOf, parts: parts, estimateSec: estimateSec,
-    minutesLabel: minutesLabel, durLabel: durLabel, perDepth: perDepth, autoDepth: autoDepth, sortCards: sortCards, plan: plan, markIntros: markIntros, isListenable: isListenable, fileStamp: fileStamp,
+    minutesLabel: minutesLabel, durLabel: durLabel, perDepth: perDepth, autoDepth: autoDepth, sortCards: sortCards, plan: plan, markIntros: markIntros, isListenable: isListenable, fileStamp: fileStamp, topicOf: topicOf,
     naturalCompare: naturalCompare, sortName: sortName, isCustomFile: isCustomFile, seriesName: seriesName, isNumberedCustom: isNumberedCustom,
     isBundleFile: isBundleFile, isOthersItem: isOthersItem, isShortBundleItem: isShortBundleItem, bundleMembers: bundleMembers, bundleIndex: bundleIndex, dropByBundle: dropByBundle,
     OTHERS_CHANNEL: OTHERS_CHANNEL
@@ -2799,6 +2810,11 @@
     ".ym .bar{height:6px;background:#e2e8f0;border-radius:3px;margin:0 0 8px;overflow:hidden}.ym .bar i{display:block;height:100%;background:#3b6ab0}",
     ".ym .card{background:#fff;border:2px solid #e2e8f0;border-radius:14px;padding:12px;margin:8px 0;display:flex;flex-direction:column;overflow:hidden;box-sizing:border-box;height:calc(max(20vh,110px) + 236px)}",
     ".ym .card.star{background:#fffbeb;border-color:#d4a017}",
+    // [T01 S22] 話題の帯。帯の分(34px-上の余白12px+下の余白8px=30px)は画像を低くして、カードの高さは変えない
+    ".ym .topic{display:flex;gap:8px;justify-content:space-between;flex:none;height:34px;line-height:34px;padding:0 12px;color:#fff;background:#4a5568;font-weight:bold;font-size:.95rem;white-space:nowrap}",
+    ".ym .topic span{overflow:hidden;text-overflow:ellipsis}.ym .topic small{flex:none;font-weight:normal;font-size:.85rem}",
+    ".ym .card .topic{margin:-12px -12px 8px}.ym .sheet .topic{border-radius:8px;margin:8px 0}.ym .sheet[data-mode=full] .topic{margin-right:96px}",
+    ".ym .card.banded .thumb{height:calc(max(20vh,110px) - 30px);min-height:0}",
     ".ym .thumb{display:block;width:100%;height:20vh;min-height:110px;object-fit:contain;border-radius:10px;background:#000;margin-bottom:8px}",
     ".ym .badges{display:flex;gap:8px;align-items:center;margin:0 0 4px;flex-wrap:wrap}",
     ".ym .score{font-size:.8rem;font-weight:bold;color:#fff;background:#3b6ab0;border-radius:6px;padding:2px 8px}",
@@ -2908,6 +2924,51 @@
     ui.score.className = "score" + (sc === null ? "" : " s" + sc);
     ui.score.style.display = (sc === null && !j) ? "none" : "";
     ui.chan.textContent = joinDot([channelName(it), it.duration, whenLabel(card)]);
+  }
+
+  // [T02 S30] 帯の色は箱の名前ごと。RSS・大前・NT・ST で同じ表を使い、同じ話題は同じ色。表に無い名前は「その他」の灰色。
+  var TOPIC_COLORS = {
+    "AI各社の動き": "#00707a", "技術・AI": "#00707a", "AI・技術": "#00707a",
+    "中国・台湾情勢": "#c53030", "中国・アジア": "#c53030", "サイバーセキュリティ": "#c53030",
+    "米国政治": "#2c5282", "米国": "#2c5282", "米国・欧州・ロシア": "#2c5282", "半導体・データセンター": "#2c5282",
+    "欧州・ロシア・ウクライナ": "#553c9a", "欧州・中東・ロシア": "#553c9a", "AIエージェントの設計・運用": "#553c9a",
+    "国内情勢": "#97266d", "日本の政治・外交": "#97266d", "AIの安全・規制": "#97266d",
+    "経済・市場": "#276749", "経済・金融": "#276749", "経済・技術": "#276749", "AI開発の道具と実装": "#276749",
+    "企業・産業": "#6b5b00", "仕事・組織・プロジェクト管理": "#6b5b00",
+    "イラン・中東情勢": "#8b5a2b", "中東・イラン": "#8b5a2b",
+    "インド": "#b7501a", "ロボット・フィジカルAI": "#b7501a",
+    "マレーシア": "#b83280", "社会・暮らし": "#744210",
+    "その他": "#4a5568"
+  };
+  var TOPIC_MARKS = { rss: "📦 ", ohmae: "📺 ", nt: "📰 ", st: "📱 " };
+
+  // [T01 S22] 話題の帯: 「📦 箱の名前」(RSS)・「📺 大項目」(大前)と、同じ回の同じ話題の何件目か。話題の無いカードは null。
+  // [T02 S30] 「📰 箱」(NT)・「📱 箱」(ST)も出す。NT・ST は、同じ回の箱が1枚だけなら何件目は出さない。
+  function topicBand(ctx, card) {
+    var idx = ctx.boxIdx || (ctx.boxIdx = W.YMListen.bundleIndex(ctx.cards));
+    var t = W.YMListen.topicOf(card, idx), i, c, u, n = 0, at = 0, b;
+    if (!t) return null;
+    for (i = 0; i < ctx.cards.length; i++) {
+      c = ctx.cards[i];
+      if (c.filename !== card.filename) continue;
+      u = W.YMListen.topicOf(c, idx);
+      if (!u || u.name !== t.name) continue;
+      n++;
+      if (c.iIdx === card.iIdx) at = n;
+    }
+    b = el(ctx.doc, "div", "topic " + t.kind);
+    b.style.background = Object.prototype.hasOwnProperty.call(TOPIC_COLORS, t.name) ? TOPIC_COLORS[t.name] : TOPIC_COLORS["その他"];
+    b.appendChild(el(ctx.doc, "span", "", TOPIC_MARKS[t.kind] + t.name));
+    if (at && (n > 1 || t.kind === "rss" || t.kind === "ohmae")) b.appendChild(el(ctx.doc, "small", "", at + " / " + n));
+    return b;
+  }
+  // 聴く画面と流し読みのカードの上端に帯を付け直す
+  function paintTopic(ctx, cardEl, card) {
+    var old = cardEl.querySelector(".topic"), b = topicBand(ctx, card);
+    if (old) cardEl.removeChild(old);
+    if (!b) return;
+    cardEl.insertBefore(b, cardEl.firstChild);
+    cardEl.className += " banded";
   }
 
   // カードの出どころのサマリー名(例: 「RSS 10/29 朝」)
@@ -3992,6 +4053,8 @@
     var back = el(doc, "button", "btn", "← 一覧へ");
     back.addEventListener("click", function () { openOthers(ctx, from); });
     sh.appendChild(back);
+    var band = topicBand(ctx, c);
+    if (band) sh.appendChild(band);
     sh.appendChild(el(doc, "div", "dnote", channelName(it) + (it.duration ? "・" + it.duration : "")));
     if (it.summary) sh.appendChild(el(doc, "div", "sec", L.plainBlocks(it.summary)));
     if (it.conclusion) { sh.appendChild(el(doc, "h3", "", "結論")); sh.appendChild(el(doc, "div", "sec", L.plainBlocks(it.conclusion))); }
@@ -4391,6 +4454,8 @@
     var close = el(doc, "button", "close", "閉じる");
     close.addEventListener("click", function () { closeSheet(ctx); });
     sh.appendChild(close);
+    var band = topicBand(ctx, e.card);
+    if (band) sh.appendChild(band);
     all = W.YMListen.segsOf(it, 1, st.i + 1);       // 深さによらず、ある部分はすべて出す
     var t = el(doc, "h2", "sec s", W.YMListen.stripHtml(it.title)); t.setAttribute("data-part", "title"); t.setAttribute("data-seg", "0");
     sh.appendChild(t);
@@ -4638,6 +4703,7 @@
     ui.card.className = "card" + (isStarred(it) ? " star" : "");
     if (it.thumbnail) { if (ui.thumb.getAttribute("src") !== it.thumbnail) ui.thumb.src = it.thumbnail; ui.thumb.style.display = ""; }
     else ui.thumb.style.display = "none";
+    paintTopic(ctx, ui.card, e.card);
     paintBadges(ui, e.card);
     ui.title.textContent = W.YMListen.stripHtml(it.title);
     var pn = { title: "題名", summary: "要旨", conclusion: "結論", points: "主なポイント" };
@@ -5259,6 +5325,7 @@
     ui.card.className = "card skcard" + (isStarred(it) ? " star" : "");
     if (it.thumbnail) { if (ui.thumb.getAttribute("src") !== it.thumbnail) ui.thumb.src = it.thumbnail; ui.thumb.style.display = ""; }
     else ui.thumb.style.display = "none";
+    paintTopic(ctx, ui.card, e.card);
     paintBadges(ui, e.card);
     ui.title.textContent = W.YMListen.stripHtml(it.title);
     ui.ptext.textContent = skimText(it); ui.ptext.scrollTop = 0;
