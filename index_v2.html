@@ -1684,7 +1684,7 @@
   // 見出しをまとめたカード(N の「ほかの話題」と、ショートの箱のカード)
   function isOthersItem(item) { return !!item && (item.channel === OTHERS_CHANNEL || item.channel === ST_CHANNEL); }
   function isShortBundleItem(item) { return !!item && item.channel === ST_CHANNEL; }
-  /** 箱の動画の一覧 [{vid, rep(代表か), text(・題名(チャンネル)), box([S28] 箱の名前。前の回の一覧には無い)}]。一覧の無いカードは []。 */
+  /** 箱の動画の一覧 [{vid, rep(代表か), text(・題名(チャンネル)), box([S28] 箱の名前。前の回の一覧には無い), dup([S31] 代表と同じ話題のときだけ true)}]。一覧の無いカードは []。 */
   function bundleMembers(item) {
     var out = [], m, pts = String((item && item.points) || "");
     if (pts.indexOf("nt-member") < 0) return out;
@@ -1693,6 +1693,7 @@
       var v = /\sdata-vid="([A-Za-z0-9_-]{11})"/.exec(m[1]), r = /\sdata-rep="([01])"/.exec(m[1]), bx = /\sdata-box="([^"]*)"/.exec(m[1]);
       if (!v) continue;
       var member = { vid: v[1], rep: !!r && r[1] === "1", text: stripHtml(m[2]).replace(/^・/, "") };
+      if (/\sdata-dup="1"/.test(m[1])) member.dup = true;   // [S31] 代表と同じ話題(文に入れていない)
       if (bx) member.box = stripHtml(bx[1]);
       out.push(member);
     }
@@ -3976,11 +3977,13 @@
   // 聴く画面の「🗂 ほかの話題 N本」(箱の一覧のあるカードだけ)。
   function othersButton(ctx, card) {
     if (!card || !card.item || !W.YMListen.isBundleFile(card.filename)) return null;
-    var ms = W.YMListen.bundleMembers(card.item), n = 0, i;
+    var ms = W.YMListen.bundleMembers(card.item), n = 0, dup = 0, i;
     if (!ms.length) return null;
-    for (i = 0; i < ms.length; i++) if (!ms[i].rep) n++;
-    var label = W.YMListen.isShortBundleItem(card.item) ? "🗂 ショートの見出し " + ms.length + "本"
-      : (n ? "🗂 ほかの話題 " + n + "本" : "🗂 箱の見出し " + ms.length + "本");
+    // [S31] 代表と同じ話題は、本数に数えない(一覧には出る)
+    for (i = 0; i < ms.length; i++) { if (ms[i].dup) dup++; else if (!ms[i].rep) n++; }
+    var st = W.YMListen.isShortBundleItem(card.item);
+    if (st) n = ms.length - dup;
+    var label = n ? "🗂 " + (st ? "ショートの見出し " : "ほかの話題 ") + n + "本" : "🗂 箱の見出し " + ms.length + "本";
     var b = el(ctx.doc, "button", "btn others", label);
     b.addEventListener("click", function () { openOthers(ctx, card); });
     return b;
@@ -4014,7 +4017,9 @@
   function openOthers(ctx, card) {
     var doc = ctx.doc, ms = W.YMListen.bundleMembers(card.item), i;
     var box = /【([^】]+)】/.exec(W.YMListen.stripHtml(card.item.title));
-    var sh = openSheet(ctx, "others", "🗂 " + (box ? box[1] : "箱") + " の見出し " + ms.length + "本");
+    var dup = ms.filter(function (m) { return m.dup; }).length;
+    var sh = openSheet(ctx, "others", "🗂 " + (box ? box[1] : "箱") + " の見出し " + ms.length + "本"
+      + (dup ? "（代表と同じ話題 " + dup + "本）" : ""));
     ctx.othersCard = card;
     sh.appendChild(el(doc, "div", "dnote", "「残す」を押した見出しは、箱を聴き終えても既読にせず、あとで1枚ずつ聴きます。行を押すと、要約や元の動画へ進めます。"));
     for (i = 0; i < ms.length; i++) (function (m) {
@@ -4023,6 +4028,7 @@
       if (m.rep) tx.appendChild(el(doc, "small", "", " ・代表(要約済み)"));
       else if (tc && tc.item._gen) tx.appendChild(el(doc, "small", "", " ・⚡ 要約済み"));
       else if (ctx.req[m.vid]) tx.appendChild(el(doc, "small", "", " ・🖥 依頼済み"));
+      if (m.dup) tx.appendChild(el(doc, "small", "", " ・代表と同じ話題"));
       tx.addEventListener("click", function () { ctx.ntOpen[m.vid] = !ctx.ntOpen[m.vid]; var y = sh.scrollTop; openOthers(ctx, card); ctx.sheet.scrollTop = y; });
       head.appendChild(tx);
       if (!m.rep) {
