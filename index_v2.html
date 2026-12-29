@@ -1841,7 +1841,12 @@
   }
   // ---- [T01 S22] 開いたカードの帯に出す話題: RSS は箱、大前は大項目。持たないカード(前の形・一覧・外れた記事)は null ----
   // [T02 S30] NT は地域の箱(areaOf。代表は束ねの一覧 idx、まとめ・ほかの話題は題名の【箱】)、ST は題名の【箱】。
+  // [T02 S32] 箱の無いカードは、大項目(item.theme。S・A・V・M・B の要約カードだけが持つ)を出す。
   function topicOf(card, idx) {
+    var t = card.item && card.item.theme;
+    return boxTopicOf(card, idx) || (t ? { kind: "theme", name: t.n, mark: t.m, color: t.c } : null);
+  }
+  function boxTopicOf(card, idx) {
     var box = boxOfRss(card), fn = card.filename || "", a;
     if (box) return { kind: "rss", name: box };
     a = ohmaeAreaOf(card);
@@ -2789,6 +2794,8 @@
     ".ym .mini img{width:96px;height:54px;object-fit:cover;border-radius:6px;flex:none;background:#e2e8f0}",
     ".ym .mini .x{font-size:.9rem;line-height:1.4;flex:1;min-width:0;max-height:2.8em;overflow:hidden}.ym .mini small{display:block;color:#718096;font-size:.75rem}",
     ".ym .mini.m1{opacity:.6}.ym .mini.m2{opacity:.4}",
+    ".ym .mini .x.themed{max-height:none}.ym .mini .x.themed span{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}",
+    ".ym .mini .x.themed small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ym .mini b.tchip{display:inline-block;margin-right:6px;padding:0 5px;border-radius:4px;color:#fff;font-size:.68rem;line-height:1.5}",
     ".ym .skdock{position:fixed;left:0;right:0;bottom:0;background:#f7fafc;box-shadow:0 -6px 10px -4px rgba(0,0,0,.12);padding:10px 16px calc(14px + env(safe-area-inset-bottom));z-index:30}",
     ".ym .skdock-in{max-width:640px;margin:0 auto}",
     ".ym .skrow{display:flex;gap:8px;margin:0 0 10px}.ym .skrow:last-child{margin-bottom:0}",
@@ -2949,6 +2956,13 @@
     var idx = ctx.boxIdx || (ctx.boxIdx = W.YMListen.bundleIndex(ctx.cards));
     var t = W.YMListen.topicOf(card, idx), i, c, u, n = 0, at = 0, b;
     if (!t) return null;
+    // [T02 S32] 大項目の帯は、色と絵文字をカードが持つ。点の高い順に聴くと数が前後するので、何件目は出さない。
+    if (t.kind === "theme") {
+      b = el(ctx.doc, "div", "topic theme");
+      b.style.background = t.color;
+      b.appendChild(el(ctx.doc, "span", "", t.mark + " " + t.name));
+      return b;
+    }
     for (i = 0; i < ctx.cards.length; i++) {
       c = ctx.cards[i];
       if (c.filename !== card.filename) continue;
@@ -5312,8 +5326,16 @@
     p.style.display = "";
     if (it.thumbnail) { if (im.getAttribute("src") !== it.thumbnail) im.src = it.thumbnail; im.style.visibility = ""; } else { im.removeAttribute("src"); im.style.visibility = "hidden"; }
     x.firstChild.textContent = W.YMListen.stripHtml(it.title);
-    var sc = pointOf(it);
-    x.lastChild.textContent = joinDot([channelName(it), sc === null ? judgeLabel(e.card) : String(sc)]);
+    var sc = pointOf(it), meta = [channelName(it), sc === null ? judgeLabel(e.card) : String(sc)], chip;
+    // [T02 S32] 大項目の小さな色札。題名が2行でも見えるように、色札のあるカードは高さを広げる。
+    // 色札で幅が詰まるので、点を先に書く(切れるのはチャンネル名の後ろ)
+    x.lastChild.textContent = joinDot(it.theme ? meta.reverse() : meta);
+    x.className = it.theme ? "x themed" : "x";
+    if (it.theme) {
+      chip = el(p.ownerDocument, "b", "tchip", it.theme.m + " " + it.theme.n);
+      chip.style.background = it.theme.c;
+      x.lastChild.insertBefore(chip, x.lastChild.firstChild);
+    }
   }
 
   // 文の枠を、ちょうど整数行の高さにそろえる(最後の行が中途半端に切れない)。カードの高さは変えない。
@@ -5335,8 +5357,8 @@
     paintBadges(ui, e.card);
     ui.title.textContent = W.YMListen.stripHtml(it.title);
     ui.ptext.textContent = skimText(it); ui.ptext.scrollTop = 0;
+    fillPeek(ui.p1, sk.entries[i + 1]); fillPeek(ui.p2, sk.entries[i + 2]);   // 高さが決まってから、文の枠を合わせる
     skimFit(ui);
-    fillPeek(ui.p1, sk.entries[i + 1]); fillPeek(ui.p2, sk.entries[i + 2]);
     skimPaint(ctx);
   }
 
