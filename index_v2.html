@@ -1815,7 +1815,8 @@
   // ---- [T01 S18] 大前ライブ: 大項目の一言と、聴かないカード ----
   // rss-organizer の ohmae_tab 1.2.0 が書く分類欄「大項目｜点」(例 米国｜91点)。並びは rss-organizer が書いた順(大項目 → 点)のまま。
   // 古い形(分野｜テーマ｜点、見出しカードの分野名)は合わないので一言なし。
-  var OHMAE_FILE_RE = /^summary_CU-大前ライブ_/, OHMAE_AREA_RE = /^([^｜]+)｜(\d+)点$/;
+  // [T17 S01] 中島聡(nakajima_tab)も同じ形で書くので、同じ扱いにする。
+  var OHMAE_FILE_RE = /^summary_CU-(?:大前ライブ|中島聡)_/, OHMAE_AREA_RE = /^([^｜]+)｜(\d+)点$/;
   // 聴く計画にも未読の数にも入れない大前のカード(外れた記事の一覧・未採点・選別の記録)。分類欄の言葉は ohmae_tab の定数と同じ。
   var OHMAE_SKIP_CATEGORIES = { "外れた記事": true, "未採点": true, "選別の記録": true };
   // [T01 S20] RSS の題名の一覧(list_only。印を付けるのは統合の parse_rss_card)も聴かない。
@@ -1825,6 +1826,7 @@
     var cat = String((card.item && card.item.category) || "").trim();
     return !Object.prototype.hasOwnProperty.call(OHMAE_SKIP_CATEGORIES, cat);
   }
+  function isOhmaeFile(filename) { return OHMAE_FILE_RE.test(filename || ""); }
   function ohmaeAreaOf(card) {
     var fn = card.filename || "", m = OHMAE_AREA_RE.exec(String((card.item && card.item.category) || "").trim());
     if (!OHMAE_FILE_RE.test(fn) || !m) return null;
@@ -2117,7 +2119,7 @@
     isTitleCard: isTitleCard, needsVideoSummary: needsVideoSummary, buildVideoPrompt: buildVideoPrompt, isStarred: isStarred,
     DEPTHS: DEPTHS, LIMIT_SEC: LIMIT_SEC, CHARS_PER_SEC: CHARS_PER_SEC,
     byDepth: byDepth, byKey: byKey, stripHtml: stripHtml, plainBlocks: plainBlocks, splitSentences: splitSentences, pointBlocks: pointBlocks, segsOf: segsOf, parts: parts, estimateSec: estimateSec,
-    minutesLabel: minutesLabel, durLabel: durLabel, perDepth: perDepth, autoDepth: autoDepth, sortCards: sortCards, plan: plan, markIntros: markIntros, isListenable: isListenable, fileStamp: fileStamp, topicOf: topicOf,
+    minutesLabel: minutesLabel, durLabel: durLabel, perDepth: perDepth, autoDepth: autoDepth, sortCards: sortCards, plan: plan, markIntros: markIntros, isListenable: isListenable, isOhmaeFile: isOhmaeFile, fileStamp: fileStamp, topicOf: topicOf,
     naturalCompare: naturalCompare, sortName: sortName, isCustomFile: isCustomFile, seriesName: seriesName, isNumberedCustom: isNumberedCustom,
     isBundleFile: isBundleFile, isOthersItem: isOthersItem, isShortBundleItem: isShortBundleItem, bundleMembers: bundleMembers, bundleIndex: bundleIndex, dropByBundle: dropByBundle,
     OTHERS_CHANNEL: OTHERS_CHANNEL
@@ -2911,9 +2913,9 @@
     return c.replace(/\s*[\(（]登録者数[^)）]*[\)）]\s*$/, "").replace(/^\s+|\s+$/g, "");
   }
 
-  // [T01 S20] 大前ライブのカードだけ: 点(0〜100点の rss_judge。1〜5の点とは別の物差しなので「91点」と書く)と、
+  // [T01 S20] 大前ライブと [T17 S01] 中島聡のカードだけ: 点(0〜100点の rss_judge。1〜5の点とは別の物差しなので「91点」と書く)と、
   // 「記事 12/23 22:52・要約 12/24 朝」。前に作ったカードは公開日時を持たないので、要約の回だけ出す。
-  function isOhmae(card) { return /^summary_CU-大前ライブ_/.test((card && card.filename) || ""); }
+  function isOhmae(card) { return W.YMListen.isOhmaeFile(card && card.filename); }
   function judgeLabel(card) {
     var j = isOhmae(card) && card.item ? card.item.rss_judge : null;
     return typeof j === "number" ? j + "点" : "";
@@ -2946,6 +2948,9 @@
     "イラン・中東情勢": "#8b5a2b", "中東・イラン": "#8b5a2b",
     "インド": "#b7501a", "ロボット・フィジカルAI": "#b7501a",
     "マレーシア": "#b83280", "社会・暮らし": "#744210",
+    // [T17 S01] 中島聡の大項目(その他は共通。ロボット・フィジカルAI は上にある)
+    "半導体・AIチップ": "#2c5282", "AIモデル・研究": "#00707a", "AI企業の経営・資金": "#276749", "データセンター・電力": "#8b5a2b",
+    "Tesla・SpaceX・自動運転": "#c53030", "ソフトウェア・エージェント": "#553c9a", "AIと社会・バイオ・新技術": "#97266d",
     "その他": "#4a5568"
   };
   var TOPIC_MARKS = { rss: "📦 ", ohmae: "📺 ", nt: "📰 ", st: "📱 " };
