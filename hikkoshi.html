@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<title>引っ越し(既読と設定)</title>
+<style>
+  body { margin: 0; background: #1a1a2e; color: #f2f2f7; font: 16px/1.7 -apple-system, "Hiragino Sans", "Yu Gothic UI", sans-serif; }
+  main { max-width: 640px; margin: 0 auto; padding: 20px 16px 60px; }
+  h1 { font-size: 1.25rem; margin: 0 0 4px; }
+  h2 { font-size: 1.05rem; margin: 0 0 8px; }
+  section { background: #24243e; border-radius: 12px; padding: 16px; margin: 16px 0; }
+  .where { color: #ff8fa3; font-weight: 700; }
+  button { display: block; width: 100%; min-height: 48px; margin: 10px 0; border: 0; border-radius: 10px; background: #3a3a5c; color: #fff; font: inherit; font-weight: 700; }
+  button.pri { background: #e94560; }
+  button:disabled { opacity: .45; }
+  textarea { width: 100%; box-sizing: border-box; height: 90px; border-radius: 8px; border: 1px solid #55557a; background: #15152a; color: #f2f2f7; font: 13px/1.4 monospace; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0 0; font: inherit; font-size: .92rem; }
+  .ok { color: #7ee2a8; } .ng { color: #ffb35c; }
+  ol { padding-left: 1.3em; margin: 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>引っ越し(既読と設定)</h1>
+  <div>いま開いている場所: <span class="where" id="where"></span></div>
+  <section>
+    <h2>はじめに</h2>
+    <ol>
+      <li>古い場所の統合ページと図書館を、1回ずつ開いておく</li>
+      <li>ほかのタブを全部閉じる</li>
+      <li>古い場所のこのページで「コピー」</li>
+      <li>新しい場所のこのページで「貼り付け」</li>
+    </ol>
+  </section>
+  <section id="secCopy">
+    <h2>① コピー(移す元で押す)</h2>
+    <button class="pri" id="btnCopy">既読と設定をコピー</button>
+    <button id="btnCopyAll">キーと合言葉も一緒にコピー</button>
+    <pre id="msgCopy"></pre>
+    <textarea id="outBox" readonly hidden aria-label="コピーする文字列"></textarea>
+  </section>
+  <section id="secPaste">
+    <h2>② 貼り付け(移す先で押す)</h2>
+    <button class="pri" id="btnPaste">クリップボードから取り込む</button>
+    <pre>うまくいかないときは、下の枠に貼り付けて「枠の中身を取り込む」を押してください。</pre>
+    <textarea id="inBox" aria-label="貼り付ける場所" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
+    <button id="btnBox">枠の中身を取り込む</button>
+    <button id="btnUndo">取り込む前に戻す</button>
+    <pre id="msgPaste"></pre>
+  </section>
+  <section>
+    <h2>③ 後片付け(古い場所で、最後に押す)</h2>
+    <button id="btnWipe">この場所のキーと合言葉を消す</button>
+    <pre id="msgWipe"></pre>
+  </section>
+</main>
+<script id="core">
+// 引っ越しの中身(画面なし。tests/hikkoshi.test.mjs でも読む)
+var Hikkoshi = (function () {
+  "use strict";
+  var MAGIC = "YMH1", BACKUP = "ymHikkoshiBackup";
+  // 規則: read=既読V2 / state=旧UIの状態 / map=両方を合わせる(tのある記録は新しいほう) / list=両方を合わせる / dict=読みの登録 / set=移す元を優先
+  var RULES = {
+    summaryManagerReadV2: "read", summaryManagerState: "state",
+    ymBetaRate: "set", ymBetaOrder: "set", ymBetaFiles: "set", ymBetaPin: "set", ymBetaTitleN: "set", ymBetaShiryoOpen: "set", ymBetaSkimSec: "set",
+    ymBetaGen: "map", ymBetaGenV: "map", ymBetaReq: "map", ymBetaKeeps: "map", ymBetaNtKeep: "map",
+    ytChannelLevelLocal: "list", ytTtsDictLocal: "dict",
+    kyoto_lib_kept_books: "list", kyoto_lib_cover_size: "set", lproto_done_v1: "map"
+  };
+  var JSON_SET = { ymBetaFiles: 1, ymBetaShiryoOpen: 1 };
+  var QUEUES = ["ytLabelQueue", "ytFeedbackQueue", "ytSummaryReqQueue", "ytSummaryKeepQueue"];
+  var SECRETS = ["gemini_api_key", "ytLabelKey"];
+  var IGNORE = ["summaryManagerStorageId", "ytTtsDictRemote", "ytTtsDictQueue", BACKUP];
+
+  function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
+  function isObj(o) { return !!o && typeof o === "object" && !Array.isArray(o); }
+  function parse(s) { try { return JSON.parse(s); } catch (e) { return undefined; } }
+  function hex(buf) { return Array.prototype.map.call(new Uint8Array(buf), function (b) { return ("0" + b.toString(16)).slice(-2); }).join(""); }
+  function sha(text) { return crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)).then(hex); }
+  function keysOf(st) { var a = [], i; for (i = 0; i < st.length; i++) a.push(st.key(i)); return a.sort(); }
+
+  /** その値が、規則どおりの形か。壊れた値は、写さない・書かない。 */
+  function valid(k, s) {
+    var r = RULES[k], o;
+    if (typeof s !== "string") return false;
+    if (r === "set" && !JSON_SET[k]) return true;
+    o = parse(s);
+    if (r === "read") return isObj(o) && o.v === 2 && isObj(o.read);
+    if (r === "list" || r === "dict") return Array.isArray(o);
+    if (r === "set") return o !== undefined;
+    return isObj(o);
+  }
+  function count(k, s) {
+    var o, r = RULES[k];
+    if (r === "set") return 1;
+    o = parse(s);
+    if (r === "read") return Object.keys(o.read).length;
+    if (r === "state") return Object.keys(isObj(o.readHistory) ? o.readHistory : {}).length;
+    return Array.isArray(o) ? o.length : Object.keys(o).length;
+  }
+
+  /** この場所の中身を調べる。{keys, secrets, waiting:[{k,n}], unknown:[k], broken:[k]} */
+  function survey(st) {
+    var out = { keys: {}, secrets: {}, waiting: [], unknown: [], broken: [] };
+    keysOf(st).forEach(function (k) {
+      var s = st.getItem(k), q;
+      if (has(RULES, k)) { if (valid(k, s)) out.keys[k] = s; else out.broken.push(k); }
+      else if (SECRETS.indexOf(k) >= 0) { if (s) out.secrets[k] = s; }
+      else if (QUEUES.indexOf(k) >= 0) { q = parse(s); if (!Array.isArray(q)) out.broken.push(k); else if (q.length) out.waiting.push({ k: k, n: q.length }); }
+      else if (IGNORE.indexOf(k) < 0) out.unknown.push(k);
+    });
+    return out;
+  }
+
+  /** 写す文字列。YMH1:文字数:照合の値:中身 */
+  function pack(sv, withSecrets, from, now) {
+    var body = JSON.stringify({ v: 1, from: from || "", at: now || 0, keys: sv.keys, secrets: withSecrets ? sv.secrets : {} });
+    return sha(body).then(function (h) { return [MAGIC, body.length, h, body].join(":"); });
+  }
+  /** 読み取り。途中で切れた・変わったものは例外。 */
+  function unpack(text) {
+    var m = /^\s*YMH1:(\d+):([0-9a-f]{64}):([\s\S]*?)\s*$/.exec(String(text || ""));
+    if (!m) return Promise.reject(new Error("引っ越しのデータではありません。もう一度コピーしてください"));
+    if (m[3].length !== Number(m[1])) return Promise.reject(new Error("途中で切れています(" + m[3].length + " / " + m[1] + " 文字)。もう一度コピーしてください"));
+    return sha(m[3]).then(function (h) {
+      if (h !== m[2]) throw new Error("中身が変わっています。もう一度コピーしてください");
+      var o = parse(m[3]);
+      if (!isObj(o) || o.v !== 1 || !isObj(o.keys) || !isObj(o.secrets)) throw new Error("データの形が違います");
+      Object.keys(o.keys).forEach(function (k) { if (!has(RULES, k) || !valid(k, o.keys[k])) throw new Error("扱えないデータがあります: " + k); });
+      Object.keys(o.secrets).forEach(function (k) { if (SECRETS.indexOf(k) < 0 || typeof o.secrets[k] !== "string") throw new Error("扱えないデータがあります"); });
+      return o;
+    });
+  }
+
+  function union(a, b, pick) {
+    var out = {}, k;
+    for (k in a) if (has(a, k)) out[k] = a[k];
+    for (k in b) if (has(b, k)) out[k] = has(out, k) ? pick(out[k], b[k]) : b[k];
+    return out;
+  }
+  function older(x, y) { return typeof x === "number" && typeof y === "number" ? Math.min(x, y) : (x || y); }
+  function newer(x, y) { return ((isObj(y) && Number(y.t)) || 0) > ((isObj(x) && Number(x.t)) || 0) ? y : x; }
+  function truthy(x, y) { return x || y; }
+  function sub(o, k) { return isObj(o[k]) ? o[k] : {}; }
+
+  /** here: この場所の値(無ければ null) / come: 写してきた値。戻り値: 書く値 */
+  function mergeOne(k, here, come) {
+    var r = RULES[k], a, b, seen, out;
+    if (r === "set" || here === null || !valid(k, here)) return come;
+    a = parse(here); b = parse(come);
+    if (r === "read") return JSON.stringify({ v: 2, read: union(a.read, b.read, older) });
+    if (r === "map") return JSON.stringify(union(a, b, newer));
+    if (r === "state") {
+      out = union(a, b, function (x, y) { return y; });
+      out.readHistory = union(sub(a, "readHistory"), sub(b, "readHistory"), truthy);
+      out.dashRead = union(sub(a, "dashRead"), sub(b, "dashRead"), truthy);
+      ["checkedFiles", "manualCheckedFiles"].forEach(function (f) { out[f] = union(sub(a, f), sub(b, f), function (x, y) { return y; }); });
+      return JSON.stringify(out);
+    }
+    seen = {}; out = [];
+    b.concat(a).forEach(function (e) {                      // list・dict。写してきた分(古い)を先に並べる
+      var id = r === "dict" && isObj(e) ? "w:" + e.w : JSON.stringify(e), i = seen[id];
+      if (i === undefined) { seen[id] = out.length; out.push(e); }
+      else if (r === "dict") out[i] = newer(out[i], e);
+    });
+    return JSON.stringify(out);
+  }
+
+  /** 取り込む。先に控えを取り、書いたあと読み直す。途中で失敗したら、全部元に戻して例外。 */
+  function apply(st, data) {
+    var before = {}, plan = {}, report = [], k;
+    for (k in data.keys) if (has(data.keys, k)) plan[k] = mergeOne(k, st.getItem(k), data.keys[k]);
+    for (k in data.secrets) if (has(data.secrets, k)) plan[k] = data.secrets[k];
+    for (k in plan) if (has(plan, k) && SECRETS.indexOf(k) < 0) before[k] = st.getItem(k);
+    var secretsBefore = {}; SECRETS.forEach(function (s) { if (has(plan, s)) secretsBefore[s] = st.getItem(s); });
+    var oldBackup = st.getItem(BACKUP);
+    try {
+      st.setItem(BACKUP, JSON.stringify(before));
+      for (k in plan) if (has(plan, k)) st.setItem(k, plan[k]);
+      for (k in plan) if (has(plan, k) && st.getItem(k) !== plan[k]) throw new Error("書いた内容が読み直せません");
+    } catch (e) {
+      // 大きくなった値を先に消してから、元の値を書き戻す
+      for (k in plan) if (has(plan, k)) st.removeItem(k);
+      st.removeItem(BACKUP);
+      restore(st, before); restore(st, secretsBefore);
+      if (oldBackup !== null) st.setItem(BACKUP, oldBackup);
+      throw new Error("保存できなかったので、元に戻しました(" + ((e && (e.name || e.message)) || e) + ")");
+    }
+    for (k in data.keys) if (has(data.keys, k)) report.push({ k: k, come: count(k, data.keys[k]), had: before[k] !== null && valid(k, before[k]) ? count(k, before[k]) : 0, now: count(k, st.getItem(k)) });
+    return report;
+  }
+  function restore(st, map) { for (var k in map) if (has(map, k)) { if (map[k] === null) st.removeItem(k); else st.setItem(k, map[k]); } }
+  function undo(st) {
+    var b = parse(st.getItem(BACKUP) || "");
+    if (!isObj(b)) return false;
+    Object.keys(b).forEach(function (k) { if (!has(RULES, k)) delete b[k]; });
+    Object.keys(b).forEach(function (k) { st.removeItem(k); });
+    restore(st, b); st.removeItem(BACKUP);
+    return true;
+  }
+  function wipe(st) { var n = 0; SECRETS.forEach(function (k) { if (st.getItem(k) !== null) { st.removeItem(k); n++; } }); return n; }
+
+  return { RULES: RULES, SECRETS: SECRETS, BACKUP: BACKUP, survey: survey, pack: pack, unpack: unpack, mergeOne: mergeOne, apply: apply, undo: undo, wipe: wipe, count: count };
+})();
+</script>
+<script>
+(function () {
+  "use strict";
+  var H = Hikkoshi, st = window.localStorage;
+  var NAMES = { summaryManagerReadV2: "既読", summaryManagerState: "既読(旧画面)と設定", kyoto_lib_kept_books: "図書館の予約候補", ymBetaKeeps: "保持(📌)の記録",
+    ymBetaReq: "PCで要約の依頼の記録", ymBetaGen: "作った詳細", ymBetaGenV: "その場の要約", ymBetaNtKeep: "束ねで残した話題", ytTtsDictLocal: "読みの登録(未送信)",
+    ytChannelLevelLocal: "👍👎の段(端末分)", lproto_done_v1: "試作プレーヤーの済み" };
+  var isOld = /\.github\.io$/.test(location.hostname);
+  function $(id) { return document.getElementById(id); }
+  function say(id, text, ng) { var e = $(id); e.textContent = text; e.className = ng ? "ng" : "ok"; }
+  $("where").textContent = (isOld ? "古い場所" : "新しい場所") + "(" + (location.hostname || "ファイル") + ")";
+
+  function copy(withSecrets) {
+    var sv = H.survey(st), n = Object.keys(sv.keys).length, text = "", lines;
+    if (!n && !Object.keys(sv.secrets).length) { say("msgCopy", "この場所には、移すものがありません。", true); return; }
+    var made = H.pack(sv, withSecrets, location.hostname, Date.now()).then(function (t) { text = t; return t; });
+    function done(copied) {
+      lines = [copied ? "コピーしました(" + text.length + " 文字)。" : "自動でコピーできませんでした。下の枠を長押しして「すべてを選択」→「コピー」してください(" + text.length + " 文字)。"];
+      Object.keys(sv.keys).forEach(function (k) { if (NAMES[k]) lines.push("・" + NAMES[k] + ": " + H.count(k, sv.keys[k]) + "件"); });
+      if (withSecrets) lines.push("・キーと合言葉: " + Object.keys(sv.secrets).length + "件");
+      if (sv.waiting.length) lines.push("⚠ まだ送っていない記録があります(" + sv.waiting.map(function (w) { return w.k + " " + w.n + "件"; }).join("、") + ")。統合ページを開いて送ってから、もう一度コピーしてください。");
+      if (sv.broken.length) lines.push("⚠ 壊れていて写せないもの: " + sv.broken.join("、"));
+      if (sv.unknown.length) lines.push("対象外のもの: " + sv.unknown.join("、"));
+      say("msgCopy", lines.join("\n"), !copied || sv.waiting.length || sv.broken.length);
+      $("outBox").hidden = copied; $("outBox").value = copied ? "" : text;
+    }
+    var job;
+    try {   // iPhone は、押した操作の中で clipboard.write を呼ぶ必要があるので、中身は後から渡す
+      job = navigator.clipboard.write([new ClipboardItem({ "text/plain": made.then(function (t) { return new Blob([t], { type: "text/plain" }); }) })]);
+    } catch (e) { job = Promise.reject(e); }
+    job.then(function () { return made; }).then(function () { done(true); }, function () {
+      made.then(function (t) { return navigator.clipboard.writeText(t); }).then(function () { done(true); }, function () { made.then(function () { done(false); }, function (e) { say("msgCopy", "コピーを作れませんでした: " + e.message, true); }); });
+    });
+  }
+
+  function take(text, fromClipboard) {
+    H.unpack(text).then(function (data) {
+      if (data.from === location.hostname && !confirm("この場所でコピーしたデータです。このまま取り込みますか?")) { say("msgPaste", "やめました。", true); return; }
+      var rep = H.apply(st, data), lines = ["取り込みました。"];
+      rep.forEach(function (r) { if (NAMES[r.k]) lines.push("・" + NAMES[r.k] + ": 写した " + r.come + "件 + 元から " + r.had + "件 → " + r.now + "件"); });
+      var s = Object.keys(data.secrets).length;
+      lines.push(s ? "・キーと合言葉: " + s + "件" : "・Gemini のキーと合言葉は写していません。使うときに入れ直してください。");
+      lines.push("これで統合ページを開けます。");
+      say("msgPaste", lines.join("\n"));
+      $("inBox").value = "";
+      if (fromClipboard || s) { try { navigator.clipboard.writeText(" ").catch(function () { }); } catch (e) { } }
+    }).catch(function (e) { say("msgPaste", "取り込んでいません: " + e.message, true); });
+  }
+
+  $("btnCopy").onclick = function () { copy(false); };
+  $("btnCopyAll").onclick = function () { copy(true); };
+  $("btnPaste").onclick = function () {
+    var p; try { p = navigator.clipboard.readText(); } catch (e) { p = Promise.reject(e); }
+    p.then(function (t) { take(t, true); }, function () { say("msgPaste", "クリップボードを読めませんでした。下の枠に貼り付けてください。", true); });
+  };
+  $("btnBox").onclick = function () { take($("inBox").value, false); };
+  $("btnUndo").onclick = function () {
+    if (!confirm("取り込む前の状態に戻しますか? 取り込んだあとに付いた既読も消えます。")) return;
+    try { say("msgPaste", H.undo(st) ? "取り込む前に戻しました。" : "戻すための控えがありません。"); } catch (e) { say("msgPaste", "戻せませんでした: " + e.message, true); }
+  };
+  $("btnWipe").onclick = function () {
+    if (!confirm((isOld ? "" : "ここは新しい場所です。") + "この場所の Gemini のキーと合言葉を消しますか? 既読と設定は消えません。")) return;
+    say("msgWipe", H.wipe(st) + "件を消しました。");
+  };
+})();
+</script>
+</body>
+</html>
