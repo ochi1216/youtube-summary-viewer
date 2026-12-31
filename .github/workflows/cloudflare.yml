@@ -1,0 +1,85 @@
+name: Deploy to Cloudflare (private viewer)
+
+# 統合ページを、本人だけが見られる Cloudflare の Worker へ届ける。
+# このリポジトリが公開の間は記録も公開される。メールアドレスや応答の本文を記録に出さないこと。
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+    inputs:
+      reset_email:
+        description: "許可するメール(ALLOW_EMAIL)を入れ直す"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflare
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check settings
+        id: ready
+        run: |
+          if [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "go=yes" >> "$GITHUB_OUTPUT"
+          elif [ -n "$(node -p 'require("./wrangler.json").vars.TEAM_DOMAIN')" ]; then
+            echo "::error::Cloudflare の鍵がありません。GitHub の Secrets を確かめてください"; exit 1
+          else
+            echo "::notice::Cloudflare の鍵がまだ無いので、何もしません"
+          fi
+
+      - name: Setup Node
+        if: steps.ready.outputs.go == 'yes'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Install, test, build
+        if: steps.ready.outputs.go == 'yes'
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+          npm run build
+
+      - name: Deploy (3回までやり直す)
+        if: steps.ready.outputs.go == 'yes'
+        run: |
+          for i in 1 2 3; do
+            rm -f "$RUNNER_TEMP/wrangler.ndjson"
+            if WRANGLER_OUTPUT_FILE_PATH="$RUNNER_TEMP/wrangler.ndjson" npx wrangler deploy; then exit 0; fi
+            echo "失敗しました($i 回目)"; sleep $((i * 10))
+          done
+          echo "::error::Cloudflare へ届けられませんでした"; exit 1
+
+      - name: Set allowed email (無いときだけ)
+        if: steps.ready.outputs.go == 'yes'
+        env:
+          ALLOW_EMAIL: ${{ secrets.ALLOW_EMAIL }}
+          RESET: ${{ inputs.reset_email }}
+        run: |
+          if [ "$RESET" != "true" ] && npx wrangler secret list --format json | grep -q '"ALLOW_EMAIL"'; then
+            echo "設定済みです"; exit 0
+          fi
+          if [ -z "$ALLOW_EMAIL" ]; then echo "::warning::ALLOW_EMAIL が GitHub の Secrets にありません。入れるまで、だれも開けません"; exit 0; fi
+          printf '%s' "$ALLOW_EMAIL" | npx wrangler secret put ALLOW_EMAIL > /dev/null
+          echo "設定しました"
+
+      - name: Check it is locked
+        if: steps.ready.outputs.go == 'yes'
+        run: node scripts/check_locked.mjs "$RUNNER_TEMP/wrangler.ndjson"

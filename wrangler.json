@@ -1,0 +1,18 @@
+{
+  "name": "summary-viewer",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "html_handling": "none",
+    "not_found_handling": "none"
+  },
+  "vars": {
+    "TEAM_DOMAIN": "",
+    "POLICY_AUD": ""
+  }
+}
