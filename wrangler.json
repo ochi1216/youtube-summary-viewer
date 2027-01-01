@@ -12,7 +12,7 @@
     "not_found_handling": "none"
   },
   "vars": {
-    "TEAM_DOMAIN": "",
-    "POLICY_AUD": ""
+    "TEAM_DOMAIN": "https://my-reading-room.cloudflareaccess.com",
+    "POLICY_AUD": "b80d1d3b638d8de5fbef2407b427aca592baf17f788d5dc05afb4333fbc20ca9"
   }
 }
