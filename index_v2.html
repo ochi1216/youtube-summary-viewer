@@ -2110,6 +2110,25 @@
     return insertBeforeSecond(rest, h2);
   }
 
+  /** [T02 S34] 大項目の帯の「何件目 / 何件」。続けて聴くまとまり(テーマごとの順)ごと、ほかの順では帯の名前ごとに数える。
+   *  帯の出るカードだけを数える。list の順に並んでいる前提。各要素に count = {key, at, of} を付ける。 */
+  function countThemes(list) {
+    var of = {}, at = {}, keys = [], i, t, k;
+    for (i = 0; i < list.length; i++) {
+      t = list[i].card.item && list[i].card.item.theme;
+      k = t ? "c:" + (list[i].block || t.n) : "";
+      keys.push(k);
+      if (k) of[k] = (of[k] || 0) + 1;
+    }
+    for (i = 0; i < list.length; i++) {
+      k = keys[i];
+      if (!k) { list[i].count = null; continue; }
+      at[k] = (at[k] || 0) + 1;
+      list[i].count = { key: k, at: at[k], of: of[k] };
+    }
+    return list;
+  }
+
   /** 1回分の区切り。block が同じもの(テーマ)は途中で切らない。block の無いものは1枚ずつ。make は必要な分だけ呼ぶ。 */
   function cutSession(list, limit, make) {
     var session = [], sec = 0, i = 0, j, k, e, add, s;
@@ -2132,7 +2151,7 @@
   //        keepTitle(card)->bool([S21] 束ねに入れず1枚ずつ聴く題名カード: ⚡・🖥・「残す」)、
   //        boxIndex([S28] N に絞るときの bundleIndex(全カード)。地域の順に並べる)}
   //   order "theme"([T02 S34]): テーマごと(二段)。大項目が1枚も無ければ "score" と同じ。
-  // 戻り値: {session:[{card, depth, key, name, why, sec, area, intro, stage, theme, block}], sec, total, rest}
+  // 戻り値: {session:[{card, depth, key, name, why, sec, area, intro, stage, theme, block, count}], sec, total, rest}
   //   session = 今回の15分ぶん(最低1件)。total = 対象の未読の件数。rest = 今回に入らなかった件数。
   function plan(cards, opts) {
     opts = opts || {};
@@ -2159,6 +2178,7 @@
     else list = sortCards(pool, order, cards, opts.boxIndex).map(function (x) {        // [S24] シリーズの時刻は、除く前の全カードで数える
       return { card: x, stage: 0, theme: "", block: "" };
     });
+    countThemes(list);
     var cut = cutSession(list, limit, function (m) {
       var a = autoDepth(opts.listenDepth, m.card.item, m.card.category), ar;
       // [T02 S34] テーマの変わり目の一言。2段目は「残り」と言う。「その他」は言わない
@@ -2167,7 +2187,7 @@
       // [T01 S20] 点数の高い順では RSS の箱が散って毎回言うことになるので、RSS には一言を付けない
       else ar = (order === "score" && RSS_FILE_RE.test(m.card.filename || "")) ? null : areaOf(m.card, bidx);
       return { card: m.card, depth: a.depth, key: a.key, name: a.name, why: a.why, sec: estimateSec(m.card.item, a.depth, opts.rate),
-        area: ar, stage: m.stage, theme: m.theme, block: m.block };
+        area: ar, stage: m.stage, theme: m.theme, block: m.block, count: m.count };
     });
     markIntros(cut.session);
     return { session: cut.session, sec: cut.sec, total: list.length, rest: list.length - cut.session.length };
@@ -2299,7 +2319,7 @@
     isTitleCard: isTitleCard, needsVideoSummary: needsVideoSummary, buildVideoPrompt: buildVideoPrompt, isStarred: isStarred,
     DEPTHS: DEPTHS, LIMIT_SEC: LIMIT_SEC, CHARS_PER_SEC: CHARS_PER_SEC,
     byDepth: byDepth, byKey: byKey, stripHtml: stripHtml, plainBlocks: plainBlocks, splitSentences: splitSentences, pointBlocks: pointBlocks, segsOf: segsOf, parts: parts, estimateSec: estimateSec,
-    minutesLabel: minutesLabel, durLabel: durLabel, perDepth: perDepth, autoDepth: autoDepth, sortCards: sortCards, plan: plan, cutSession: cutSession, themeHomes: themeHomes, effectiveOrder: effectiveOrder, markIntros: markIntros, isListenable: isListenable, isOhmaeFile: isOhmaeFile, fileStamp: fileStamp, topicOf: topicOf,
+    minutesLabel: minutesLabel, durLabel: durLabel, perDepth: perDepth, autoDepth: autoDepth, sortCards: sortCards, plan: plan, countThemes: countThemes, cutSession: cutSession, themeHomes: themeHomes, effectiveOrder: effectiveOrder, markIntros: markIntros, isListenable: isListenable, isOhmaeFile: isOhmaeFile, fileStamp: fileStamp, topicOf: topicOf,
     naturalCompare: naturalCompare, sortName: sortName, isCustomFile: isCustomFile, seriesName: seriesName, isNumberedCustom: isNumberedCustom,
     isBundleFile: isBundleFile, isOthersItem: isOthersItem, isShortBundleItem: isShortBundleItem, bundleMembers: bundleMembers, bundleIndex: bundleIndex, dropByBundle: dropByBundle,
     OTHERS_CHANNEL: OTHERS_CHANNEL
@@ -3123,8 +3143,14 @@
     if (!/_\d{8}_\d{6}/.test(fn) || W.YMListen.isBundleFile(fn)) return "";
     return W.YMBeta.fileHeading({ filename: fn });
   }
-  // 大項目の帯があるカードは帯の右側に、大前・中島は「記事…・要約…」に日時があるので、行には足さない
-  function whenInLine(card) { return (card.item && card.item.theme) || isOhmae(card) ? "" : summaryWhen(card); }
+  // 大前・中島は「記事…・要約…」に日時があるので、行には足さない
+  function whenInLine(card) { return isOhmae(card) ? "" : summaryWhen(card); }
+  // [T02 S34] 大項目の帯の「何件目 / 何件」を、流すカードの順から覚える
+  function rememberCounts(ctx, entries) {
+    var i;
+    ctx.themeCount = {};
+    for (i = 0; i < entries.length; i++) if (entries[i].count) ctx.themeCount["k:" + entries[i].card.key] = entries[i].count;
+  }
   // 点の札: AIの点(1〜5)があればそれ、無ければ大前の点。
   function paintBadges(ui, card) {
     var it = card.item, sc = pointOf(it), j = sc === null ? judgeLabel(card) : "";
@@ -3159,13 +3185,13 @@
     var idx = ctx.boxIdx || (ctx.boxIdx = W.YMListen.bundleIndex(ctx.cards));
     var t = W.YMListen.topicOf(card, idx), i, c, u, n = 0, at = 0, b;
     if (!t) return null;
-    // [T02 S32] 大項目の帯は、色と絵文字をカードが持つ。点の高い順に聴くと数が前後するので、何件目は出さない。
+    // [T02 S32] 大項目の帯は、色と絵文字をカードが持つ。右側は、流している順の中の何件目 / 何件([S34])。
     if (t.kind === "theme") {
       b = el(ctx.doc, "div", "topic theme");
       b.style.background = t.color;
       b.appendChild(el(ctx.doc, "span", "", t.mark + " " + t.name));
-      var when = summaryWhen(card);                                  // [T02 S34] 日時は帯の右側(高さが変わらない)
-      if (when) b.appendChild(el(ctx.doc, "small", "", when));
+      var num = ctx.themeCount && ctx.themeCount["k:" + card.key];
+      if (num) b.appendChild(el(ctx.doc, "small", "", num.at + " / " + num.of));
       return b;
     }
     for (i = 0; i < ctx.cards.length; i++) {
@@ -5494,7 +5520,15 @@
         skip["k:" + left[i].card.key] = true;
         if (!isReadCard(ctx, left[i].card)) head.push(left[i]);
       }
-      for (i = 0; i < entries.length; i++) if (!skip["k:" + entries[i].card.key]) head.push(entries[i]);
+      // 後ろに足すカードの番号は、今の回の番号の続きにする(テーマが途中で切れる順のとき)
+      var last = {}, done = (ctx.sessionPlan && ctx.sessionPlan.session) || [], n;
+      for (i = 0; i < done.length; i++) if (done[i].count) last[done[i].count.key] = done[i].count;
+      for (i = 0; i < entries.length; i++) {
+        if (skip["k:" + entries[i].card.key]) continue;
+        n = entries[i].count;
+        if (n && last[n.key]) entries[i].count = last[n.key] = { key: n.key, at: last[n.key].at + 1, of: last[n.key].of };
+        head.push(entries[i]);
+      }
       entries = head;
     }
     if (!entries.length) { if (fromListen) toast(ctx, "流し読みする未読はありません", false); return; }
@@ -5502,6 +5536,7 @@
     if (ctx.player) { ctx.player.destroy(); ctx.player = null; }
     if (fromListen) { clearMediaSession(); bgStopSoon(function () { return false; }); if (cur) markRead(ctx, cur); }
     stopSkim(ctx);
+    rememberCounts(ctx, entries);
     ctx.skim = { entries: entries, idx: 0, secs: skimSecsPref(), left: 0, paused: false, last: Date.now(), timer: null, keys: [], pairs: [], seen: {}, ui: null };
     renderSkim(ctx);
     showSkimCard(ctx, 0);
@@ -5677,6 +5712,7 @@
     stopCompass(ctx);
     if (ctx.player) ctx.player.destroy();
     ctx.sessionRead = 0; ctx.sessionUp = 0; ctx.sessionDown = 0; ctx.sessionPlan = plan; ctx.metaKey = ""; ctx.fullKey = ""; ctx.boxReads = []; ctx.bulkRead = null;
+    rememberCounts(ctx, plan.session);
     if (plan.save) saveResume(plan);                                // [T02 S34] 途中でやめたら、次はこの残りから
     renderListen(ctx);
     var p = W.YMPlayer.create({
